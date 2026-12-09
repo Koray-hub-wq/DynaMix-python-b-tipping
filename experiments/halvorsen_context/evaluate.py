@@ -29,22 +29,29 @@ from dynamix.utilities.utilities import load_model
 from dynamix.metrics.metrics import geometrical_misalignment, temporal_misalignment, MASE
 
 
-def load_runs(args, manifest, device):
+def load_runs(args, manifest, device, *, labels=None, metadata_only=False):
+    """Describe runs without allocating models, or load only the requested models."""
     runs = []
     for mode in ('fixed', 'matched'):
         for split in manifest['splits']:
+            label = f'{split}_{mode}'
+            if labels is not None and label not in labels:
+                continue
             directory = args.run_root / split / mode
-            config = json.loads((directory / 'config.json').read_text(encoding='utf-8-sig'))
-            model = DynaMix(M=config['latent_dim'], N=3, Experts=config['experts'],
-                            P=config['pwl_units'], hidden_dim=config.get('hidden_dim', 50),
-                            expert_type=config['expert_type'], phi_dim=config['phi_dim'],
-                            probabilistic_expert=config.get('probabilistic_expert', False)).to(device)
-            checkpoint = directory / 'checkpoints/final_model.safetensors'
-            load_model(checkpoint, model, device=str(device))
-            model.eval()
-            runs.append({'split': split, 'mode': mode, 'label': f'{split}_{mode}',
-                         'model': model, 'forecaster': DynaMixForecaster(model),
-                         'checkpoint': checkpoint})
+            run = {'split': split, 'mode': mode, 'label': label,
+                   'checkpoint': directory / 'checkpoints/final_model.safetensors'}
+            if not metadata_only:
+                config = json.loads((directory / 'config.json').read_text(encoding='utf-8-sig'))
+                model = DynaMix(M=config['latent_dim'], N=3, Experts=config['experts'],
+                                P=config['pwl_units'], hidden_dim=config.get('hidden_dim', 50),
+                                expert_type=config['expert_type'], phi_dim=config['phi_dim'],
+                                probabilistic_expert=config.get('probabilistic_expert', False)).to(device)
+                load_model(run['checkpoint'], model, device=str(device))
+                model.eval()
+                run.update(model=model, forecaster=DynaMixForecaster(model))
+            runs.append(run)
+    if labels is not None and {run['label'] for run in runs} != set(labels):
+        raise ValueError(f'Unknown model labels: {labels}')
     return runs
 
 
@@ -175,7 +182,7 @@ def trajectories(args, manifest, runs, device):
         writer.writerows(summary)
 
 
-def bifurcations(args, manifest, runs, device):
+def bifurcation_setup(args, manifest, runs):
     analysis_dir = args.analysis_dir.resolve()
     if not (analysis_dir / 'compare_model_bifurcation_diagrams.py').is_file():
         raise FileNotFoundError(f'Set ANALYSIS_DIR to diffrentbutconst_prams: {analysis_dir}')
@@ -185,7 +192,6 @@ def bifurcations(args, manifest, runs, device):
     context_length = manifest['context_length']
     if args.forecast_steps <= args.discard_steps + 2 or args.num_parameters < 2 or args.rollouts < 1:
         raise ValueError('Invalid sweep size, rollout count or discard/forecast length')
-    reference = np.load(args.data_root / 'evaluation/reference_context_pool.npy')
     # Sweep the normalized range represented in the source data, using its exact raw mapping.
     phi_values = np.array(manifest['phi_values'])
     raw_values = np.array(manifest['raw_values'])
@@ -193,11 +199,13 @@ def bifurcations(args, manifest, runs, device):
     if not np.allclose(raw_values, slope * phi_values + intercept, atol=1e-5, rtol=0):
         raise ValueError('Source data does not have an affine phi-to-raw mapping')
     parameters = np.linspace(intercept - slope, intercept + slope, args.num_parameters)
-    cache = args.output / 'bifurcation_cache.npz'
     identity = {
         'experiment_manifest_sha256': hashlib.sha256((args.data_root / 'manifest.json').read_bytes()).hexdigest(),
         'checkpoints': [hashlib.sha256(run['checkpoint'].read_bytes()).hexdigest() for run in runs],
         'labels': [run['label'] for run in runs], 'eval_context': args.eval_context,
+        'model_configs': [hashlib.sha256((run['checkpoint'].parent.parent / 'config.json').read_bytes()).hexdigest() for run in runs],
+        'device': args.device,
+        'parallel_helper_sha256': hashlib.sha256(Path(__file__).with_name('parallel_bifurcations.py').read_bytes()).hexdigest(),
         'forecast_steps': args.forecast_steps, 'discard_steps': args.discard_steps,
         'num_parameters': args.num_parameters, 'rollouts': args.rollouts,
         'seed': args.seed, 'burn_in_steps': args.burn_in_steps, 'dt': args.dt,
@@ -205,6 +213,14 @@ def bifurcations(args, manifest, runs, device):
         'simulation_script_sha256': hashlib.sha256((analysis_dir / 'compare_model_bifurcation_diagrams.py').read_bytes()).hexdigest(),
         'regime_definitions_sha256': hashlib.sha256(Path(base._REGIME_MODULE.__file__).read_bytes()).hexdigest(),
     }
+    return base, regime, parameters, slope, intercept, identity
+
+
+def bifurcations(args, manifest, runs, device):
+    base, regime, parameters, slope, intercept, identity = bifurcation_setup(args, manifest, runs)
+    context_length = manifest['context_length']
+    reference = np.load(args.data_root / 'evaluation/reference_context_pool.npy')
+    cache = args.output / 'bifurcation_cache.npz'
     if args.plot_only and not base.cache_matches(cache, identity):
         raise ValueError('--plot-only requires a cache matching this experiment and all sweep settings')
     if cache.is_file() and base.cache_matches(cache, identity) and not args.force_recompute:
@@ -246,6 +262,10 @@ def bifurcations(args, manifest, runs, device):
         points = base.collect_points_by_component(parameters, truth_peaks, model_peaks)
         base.save_points_cache(cache, identity, parameters, points)
         (args.output / 'diagnostics.json').write_text(json.dumps(diagnostics, allow_nan=False), encoding='utf-8')
+    plot_bifurcations(args, manifest, runs, base, regime, parameters, points, slope, intercept)
+
+
+def plot_bifurcations(args, manifest, runs, base, regime, parameters, points, slope, intercept):
     # One comparison for all six runs, plus one for each context condition.
     for group in ('all', 'fixed', 'matched'):
         indices = [i for i, run in enumerate(runs) if group == 'all' or run['mode'] == group]
@@ -267,6 +287,8 @@ def main():
     parser.add_argument('--analysis-dir', type=Path, default=Path('/export/home/klenkeit/diffrentbutconst_prams'))
     parser.add_argument('--device', choices=('cpu', 'cuda'), default='cuda')
     parser.add_argument('--gpu-id', type=int, default=0)
+    parser.add_argument('--gpu-ids', nargs='+', type=int,
+                        help='Bifurcations only: one worker per GPU, one model at a time per worker.')
     parser.add_argument('--threads', type=int, default=4)
     parser.add_argument('--batch-size', type=int, default=8)
     parser.add_argument('--seed', type=int, default=8)
@@ -284,19 +306,30 @@ def main():
     args = parser.parse_args()
     if args.batch_size <= 0 or args.threads <= 0 or args.dt <= 0 or args.discard_steps < 0 or args.burn_in_steps < 0:
         parser.error('Invalid batch size, thread count, integration step or burn-in/discard length')
+    if args.gpu_ids is not None:
+        if args.task != 'bifurcations':
+            parser.error('--gpu-ids is only supported for bifurcations')
+        if not 1 <= len(args.gpu_ids) <= 6 or len(set(args.gpu_ids)) != len(args.gpu_ids) or min(args.gpu_ids) < 0:
+            parser.error('--gpu-ids requires one to six unique non-negative GPU IDs')
+    parallel = args.task == 'bifurcations' and args.gpu_ids is not None
     torch.set_num_threads(args.threads)
     if args.device == 'cuda':
-        if not torch.cuda.is_available() or not 0 <= args.gpu_id < torch.cuda.device_count():
-            raise RuntimeError('Requested CUDA GPU is unavailable')
-        torch.cuda.set_device(args.gpu_id)
+        gpu_ids = args.gpu_ids if parallel else [args.gpu_id]
+        if not torch.cuda.is_available() or not all(0 <= gpu < torch.cuda.device_count() for gpu in gpu_ids):
+            raise RuntimeError('Requested CUDA GPUs are unavailable')
+        if not parallel:
+            torch.cuda.set_device(args.gpu_id)
     device = torch.device(f'cuda:{args.gpu_id}' if args.device == 'cuda' else 'cpu')
     manifest = json.loads((args.data_root / 'manifest.json').read_text(encoding='utf-8'))
     args.output.mkdir(parents=True, exist_ok=True)
-    runs = load_runs(args, manifest, device)
+    runs = load_runs(args, manifest, device, metadata_only=parallel)
     settings = {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}
     (args.output / 'evaluation_settings.json').write_text(json.dumps(settings, indent=2), encoding='utf-8')
     if args.task == 'trajectories':
         trajectories(args, manifest, runs, device)
+    elif parallel:
+        from parallel_bifurcations import parallel_bifurcations
+        parallel_bifurcations(args, manifest, runs)
     else:
         bifurcations(args, manifest, runs, device)
 

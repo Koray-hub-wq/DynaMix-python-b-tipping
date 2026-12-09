@@ -146,8 +146,40 @@ Leerzeichen statt Kommas sind ebenfalls erlaubt. `GPUS` hat Vorrang vor
 `GPU_FIXED` und `GPU_MATCHED`. Mit `PARALLEL=0` laufen die Jobs weiterhin seriell.
 Ohne `GPUS` bleibt es beim paarweisen Start mit `GPU_FIXED` und `GPU_MATCHED`.
 
-Die anschliessenden Trajektorien- und Bifurkationsauswertungen verwenden
-weiterhin die einzelne GPU aus `GPU_ID`; der Pool betrifft die Trainings.
+Die Trajektorienauswertung verwendet weiterhin die einzelne GPU aus `GPU_ID`.
+Die Bifurkationsauswertung uebernimmt dagegen den Pool aus `GPUS`: Bei sechs
+GPUs berechnet jede GPU den vollstaendigen Sweep fuer genau eines der sechs
+Modelle. Bei weniger GPUs verarbeitet jede GPU ihre Modelle nacheinander.
+Die Ground Truth wird einmal auf der CPU simuliert; alle Modelle erhalten
+dieselben Zielstartpunkte und dieselben passenden Context-Fenster. Die
+Referenz-Contexts der festen Bedingung bleiben ebenfalls unveraendert.
+
+`BIFURCATION_GPUS` kann fuer die Bifurkationen einen anderen Pool festlegen.
+Mit `BIFURCATION_GPUS=""` bleibt die bisherige serielle Auswertung auf `GPU_ID`
+aktiv, auch wenn `GPUS` fuer das Training gesetzt ist. Ohne beide Poolvariablen
+bleibt das bisherige Verhalten erhalten.
+
+```bash
+# Sechs Trainings und danach sechs Modell-Sweeps parallel
+GPUS="0,1,2,3,4,5" GPU_ID=0 bash experiments/halvorsen_context/run_all.sh
+# Nur Bifurkationen: gleiche DATA_ROOT/RUN_ROOT/EXPERIMENT_ROOT wie beim Training verwenden
+BIFURCATION_GPUS="0,1,2,3,4,5" bash experiments/halvorsen_context/bifurcations.sh
+```
+
+Der groessere Lauf mit 15 Experten, M=50 und P=5 wird entsprechend mit
+`GPUS="0,1,2,3,4,5" GPU_ID=0 bash experiments/halvorsen_context/run_halvorsen_context_15x50.sh`
+gestartet. Er verwendet weiterhin die urspruenglichen Datensaetze.
+
+Im Bifurkationsordner dokumentiert `parallel_plan.json` die Modell/GPU-Zuordnung.
+`workers/gpu_<id>.log` enthaelt den Fortschritt; `workers/<modell>/` speichert
+Modell-Caches und Diagnostik fuer Wiederholungen nach einem Abbruch.
+`shared_sweep_inputs.npz` speichert gemeinsame Ground-Truth-Startpunkte, Contexts
+und Maxima, ohne die gesamten langen Trajektorien zu duplizieren. Checkpoint-,
+Konfigurations-, Daten- und Code-Hashes pruefen die Wiederverwendung. Aendert sich
+ein Checkpoint, wird nur dessen Modell-Sweep neu berechnet. `--force-recompute`
+erzwingt alle Neuberechnungen. Erst nach erfolgreichem Abschluss aller Worker
+werden der gemeinsame Cache und die bisherigen `all`/`fixed`/`matched`-Plots
+geschrieben. Ein GPU-Wechsel allein erfordert keine Neuberechnung.
 
 Optional im Hintergrund:
 
@@ -245,6 +277,7 @@ Mehrere Seeds und Referenzfenster helfen, Unterschiede abzusichern.
 
 ```bash
 python experiments/halvorsen_context/test_experiment.py
+python experiments/halvorsen_context/test_parallel_bifurcations.py
 python experiments/halvorsen_context/smoke_test.py \
   --source /path/to/14to209_noisy_9params \
   --analysis-dir /path/to/diffrentbutconst_prams \

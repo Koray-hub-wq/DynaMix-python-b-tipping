@@ -36,7 +36,8 @@ printf 'DynaMix: %s experts, M=%s, P=%s, phi_dim=1\n' "$EXPERTS" "$LATENT_DIM" "
 printf 'Parameters: %s trainable, %s including frozen biases\n' "$trainable" "$total"
 printf 'Reuse datasets: %s\nModels: %s\nResults: %s\n' "$DATA_ROOT" "$RUN_ROOT" "$EXPERIMENT_ROOT"
 printf 'Training: epochs=%s, batch=%s, batches/epoch=%s, seed=%s\n' "${EPOCHS:-500}" "${BATCH_SIZE:-8}" "${BATCHES_PER_EPOCH:-20}" "$SEED"
-printf 'GPUs: pool=%s; fixed=%s; matched=%s; analysis=%s; parallel=%s\n' "${GPUS:-paired mode}" "${GPU_FIXED:-$GPU_ID}" "${GPU_MATCHED:-$GPU_ID}" "$GPU_ID" "${PARALLEL:-1}"
+printf 'Training GPUs: pool=%s; fixed=%s; matched=%s; parallel=%s\n' "${GPUS:-paired mode}" "${GPU_FIXED:-$GPU_ID}" "${GPU_MATCHED:-$GPU_ID}" "${PARALLEL:-1}"
+printf 'Trajectory GPU: %s; bifurcation GPU pool: %s\n' "$GPU_ID" "${BIFURCATION_GPUS-${GPUS:-serial on GPU_ID}}"
 
 if [[ "${DRY_RUN:-0}" == 1 ]]; then
   printf 'Plan: train negative3, interleaved3, spanning5, each with fixed and matched context; then evaluate trajectories and bifurcations.\n'
