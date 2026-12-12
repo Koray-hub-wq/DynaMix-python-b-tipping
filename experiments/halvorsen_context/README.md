@@ -69,11 +69,14 @@ git fetch origin
 git switch --track origin/experiment/halvorsen-fixed-context
 # Wenn der Branch bereits lokal existiert: git switch experiment/halvorsen-fixed-context
 # Danach bei Bedarf: git pull --ff-only
-source venv/bin/activate
+source .venv314/bin/activate
 ```
 
-Die Skripte verwenden dieses Repository ueber `PYTHONPATH`. Eine vorhandene
-virtuelle Umgebung wird genutzt; andernfalls wird `venv` oder `.venv` aktiviert.
+Die Skripte verwenden dieses Repository ueber `PYTHONPATH` und standardmaessig
+direkt `REPO_ROOT/.venv314/bin/python`, auch wenn noch eine andere Umgebung aktiv
+ist. Der Interpreter wird an untergeordnete Skripte weitergegeben und bei der
+Laufzeitpruefung ausgegeben. Ein explizites `PYTHON=/pfad/zur/umgebung/bin/python`
+hat Vorrang, beispielsweise fuer lokale CPU-Pruefungen.
 Shell-Dateien sind ueber `.gitattributes` auf LF festgelegt. `bash script.sh`
 funktioniert ohne `chmod`.
 

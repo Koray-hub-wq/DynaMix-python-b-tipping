@@ -2,14 +2,9 @@
 # Shared server paths and runtime. Source from the experiment scripts.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${REPO_ROOT:-$(cd -- "${SCRIPT_DIR}/../.." && pwd)}"
-PYTHON="${PYTHON:-python}"
-if [[ -z "${VIRTUAL_ENV:-}" && -z "${CONDA_PREFIX:-}" ]]; then
-  if [[ -f "${REPO_ROOT}/venv/bin/activate" ]]; then
-    source "${REPO_ROOT}/venv/bin/activate"
-  elif [[ -f "${REPO_ROOT}/.venv/bin/activate" ]]; then
-    source "${REPO_ROOT}/.venv/bin/activate"
-  fi
-fi
+# Pin the server environment, including child scripts, even if an old venv is active.
+# An explicit PYTHON remains available for local CPU checks or other installations.
+export PYTHON="${PYTHON:-${REPO_ROOT}/.venv314/bin/python}"
 export PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}"
 export MPLBACKEND=Agg
 export PYTHONUNBUFFERED=1
@@ -32,5 +27,5 @@ TEST_LENGTH="${TEST_LENGTH:-10000}"
 WINDOWS_PER_TRAJECTORY="${WINDOWS_PER_TRAJECTORY:-16}"
 
 check_runtime() {
-  "$PYTHON" -c 'import sys, torch; device=sys.argv[1]; gpus=list(map(int,sys.argv[2:])); assert device != "cuda" or (torch.cuda.is_available() and all(0 <= gpu < torch.cuda.device_count() for gpu in gpus)), "Requested CUDA GPUs are unavailable: " + str(gpus)' "$DEVICE" "$@"
+  "$PYTHON" -c 'import sys; print("Python: " + sys.executable, flush=True); import torch; device=sys.argv[1]; gpus=list(map(int,sys.argv[2:])); assert device != "cuda" or (torch.cuda.is_available() and all(0 <= gpu < torch.cuda.device_count() for gpu in gpus)), "Requested CUDA GPUs are unavailable: " + str(gpus)' "$DEVICE" "$@"
 }
