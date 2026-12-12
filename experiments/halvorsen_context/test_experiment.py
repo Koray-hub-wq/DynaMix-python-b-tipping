@@ -1,11 +1,14 @@
 """Regression checks for target/context separation and state initialization."""
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 for variable in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
     os.environ[variable] = '1'
@@ -64,6 +67,11 @@ class ContextExperimentTests(unittest.TestCase):
             np.testing.assert_array_equal(test, x[:, -24:].transpose(1, 0, 2))
             fixed_test = np.load(output / 'evaluation/fixed_context.npy')
             np.testing.assert_allclose(fixed_test[:, :, 2], -.75)
+            refs = np.load(output / 'evaluation/fixed_context_series_indices.npy')
+            np.testing.assert_array_equal(fixed_test, test[:8, refs])
+            # Even a reference drawn from the target series ends before x0.
+            self.assertTrue(np.all(fixed_test[-1, :, 1] < test[8, :, 1]))
+            self.assertTrue(np.all(fixed_test[-1, :, 1] < test[9:, :, 1]))
             self.assertEqual(len(np.unique(test[:, :, 2])), 9)
             with self.assertRaises(FileExistsError):
                 prepare(root / 'source', output)
@@ -73,6 +81,62 @@ class ContextExperimentTests(unittest.TestCase):
 
     def test_single_reference_trajectory_cannot_overlap_target(self):
         self.verify_preparation(repeats=1)
+
+    def test_matched_models_receive_fixed_context_with_true_target_x0_and_phi(self):
+        import evaluate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_source(root / 'source')
+            with contextlib.redirect_stdout(io.StringIO()):
+                manifest = prepare(root / 'source', root / 'data', context_length=8,
+                                   prediction_length=7, test_length=40, windows_per_trajectory=1)
+            args = SimpleNamespace(data_root=root / 'data', run_root=root / 'models',
+                output=root / 'output', trained_context='matched', eval_context='fixed',
+                forecast_steps=25, batch_size=5, seed=8)
+            args.output.mkdir()
+            runs = evaluate.load_runs(args, manifest, torch.device('cpu'), metadata_only=True)
+            self.assertEqual([run['label'] for run in runs], [f'{split}_matched' for split in SPLITS])
+            for run in runs:
+                run['model'] = SimpleNamespace(Experts=1)
+            test = np.load(args.data_root / 'evaluation/test.npy')
+            fixed = np.load(args.data_root / 'evaluation/fixed_context.npy')
+            expected_phi = np.load(args.data_root / 'evaluation/test_phi.npy')[8, :, 0]
+            calls = []
+
+            def record(run, context, initial, phi, horizon, device, seed):
+                calls.append((run['label'], context.copy(), initial.copy(), phi.copy()))
+                # The synthetic target changes only its time coordinate.
+                prediction = np.repeat(initial[None], horizon, axis=0)
+                prediction[:, :, 1] += np.arange(1, horizon + 1)[:, None]
+                return prediction, np.ones((len(initial), 1), dtype=np.float32)
+
+            with patch.object(evaluate, 'forecast', side_effect=record) as forecasts, \
+                 patch.object(evaluate, 'trajectory_plots') as plots, \
+                 patch.object(evaluate, 'geometrical_misalignment', return_value=0.), \
+                 patch.object(evaluate, 'temporal_misalignment', return_value=0.), \
+                 patch.object(evaluate, 'MASE', return_value=0.), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                evaluate.trajectories(args, manifest, runs, torch.device('cpu'))
+                # Release recorded memory maps before Windows removes the files.
+                forecasts.reset_mock()
+                plots.reset_mock()
+            batches = (test.shape[1] + args.batch_size - 1) // args.batch_size
+            self.assertEqual(len(calls), len(SPLITS) * batches)
+            for model_index, run in enumerate(runs):
+                for batch in range(batches):
+                    start, end = batch * args.batch_size, (batch + 1) * args.batch_size
+                    label, context, initial, phi = calls[model_index * batches + batch]
+                    self.assertEqual(label, run['label'])
+                    np.testing.assert_array_equal(context, fixed[:, start:end])
+                    np.testing.assert_allclose(context[:, :, 2], -.75)
+                    np.testing.assert_array_equal(initial, test[8, start:end])
+                    np.testing.assert_array_equal(phi, expected_phi[start:end])
+                with np.load(args.output / run['label'] / 'predictions.npz') as saved:
+                    np.testing.assert_array_equal(saved['prediction'], test[9:34])
+                    self.assertEqual(saved['context_mode'].item(), 'fixed')
+                rows = json.loads((args.output / run['label'] / 'metrics.json').read_text())
+                self.assertTrue(all(row['mse_200'] == 0 for row in rows))
 
     def test_dataset_preserves_clean_target_initial_state(self):
         data = np.arange(36, dtype=np.float32).reshape(4, 3, 3)

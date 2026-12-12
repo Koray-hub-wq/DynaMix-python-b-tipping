@@ -1,4 +1,4 @@
-"""Evaluate the six context-ablation runs with explicit target initial states.
+"""Evaluate context-ablation runs with explicit target initial states.
 
 Bifurcations reuse simulation, peak extraction, caching and plotting from
 diffrentbutconst_prams/compare_model_bifurcation_diagrams.py. Its ordinary CLI
@@ -32,7 +32,9 @@ from dynamix.metrics.metrics import geometrical_misalignment, temporal_misalignm
 def load_runs(args, manifest, device, *, labels=None, metadata_only=False):
     """Describe runs without allocating models, or load only the requested models."""
     runs = []
-    for mode in ('fixed', 'matched'):
+    trained_context = getattr(args, 'trained_context', 'all')
+    modes = ('fixed', 'matched') if trained_context == 'all' else (trained_context,)
+    for mode in modes:
         for split in manifest['splits']:
             label = f'{split}_{mode}'
             if labels is not None and label not in labels:
@@ -266,9 +268,11 @@ def bifurcations(args, manifest, runs, device):
 
 
 def plot_bifurcations(args, manifest, runs, base, regime, parameters, points, slope, intercept):
-    # One comparison for all six runs, plus one for each context condition.
+    # One comparison for all selected runs, plus one per training condition.
     for group in ('all', 'fixed', 'matched'):
         indices = [i for i, run in enumerate(runs) if group == 'all' or run['mode'] == group]
+        if not indices:
+            continue
         selected = {c: (truth, [models[i] for i in indices]) for c, (truth, models) in points.items()}
         markers = [intercept + slope * np.array(manifest['splits'][runs[i]['split']]) for i in indices]
         base.write_plots(output=args.output / f'{group}/halvorsen_bifurcation.png', regime=regime,
@@ -292,6 +296,8 @@ def main():
     parser.add_argument('--threads', type=int, default=4)
     parser.add_argument('--batch-size', type=int, default=8)
     parser.add_argument('--seed', type=int, default=8)
+    parser.add_argument('--trained-context', choices=('all', 'fixed', 'matched'), default='all',
+                        help='Select checkpoints by their training context; does not change inference context.')
     parser.add_argument('--eval-context', choices=('trained', 'fixed', 'matched'), default='trained')
     parser.add_argument('--forecast-steps', type=int, default=0)
     parser.add_argument('--num-parameters', type=int, default=320)

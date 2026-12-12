@@ -155,6 +155,63 @@ class ParallelBifurcationTests(unittest.TestCase):
             self.assertFalse((args.output / 'bifurcation_cache.npz').exists())
             self.assertIn('Traceback', (args.output / 'workers/gpu_0.log').read_text())
 
+    def test_matched_only_fixed_context_matches_serial_and_parallel(self):
+        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(temporary)
+            manifest, args = self.make_experiment(root)
+            args.trained_context, args.eval_context = 'matched', 'fixed'
+            # This evaluation must work without any fixed-training checkpoints.
+            for split in manifest['splits']:
+                directory = args.run_root / split / 'fixed'
+                directory.rename(directory.with_name('unused_fixed'))
+            args.output.mkdir()
+            runs = evaluate.load_runs(args, manifest, torch.device('cpu'))
+            self.assertEqual([run['label'] for run in runs],
+                             [f'{split}_matched' for split in manifest['splits']])
+            base, *_ = evaluate.bifurcation_setup(args, manifest, runs)
+            with patch.object(base, 'write_plots') as plots, \
+                 patch.object(evaluate, 'forecast', wraps=evaluate.forecast) as forecasts, \
+                 patch.object(base, 'simulate_standardized_constant_parameter',
+                              wraps=base.simulate_standardized_constant_parameter) as simulate:
+                evaluate.bifurcations(args, manifest, runs, torch.device('cpu'))
+                self.assertEqual(plots.call_count, 2)
+                for call in plots.call_args_list:
+                    self.assertEqual(call.kwargs['labels'], [run['label'] for run in runs])
+                self.assertEqual(forecasts.call_count, args.num_parameters * len(runs) * args.rollouts)
+                self.assertEqual(simulate.call_count, args.num_parameters)
+                reference = np.load(args.data_root / 'evaluation/reference_context_pool.npy')
+                for index, call in enumerate(forecasts.call_args_list):
+                    run, context, initial, phi, *_ = call.args
+                    rollout = index % args.rollouts
+                    np.testing.assert_array_equal(context, reference[:, rollout:rollout + 1])
+                    self.assertEqual(initial.shape, (1, 3))
+                    self.assertEqual(run['mode'], 'matched')
+            serial_parameters, serial_points = base.load_points_cache(args.output / 'bifurcation_cache.npz', 3)
+            serial_diagnostics = json.loads((args.output / 'diagnostics.json').read_text())
+            args.output = root / 'parallel'
+            args.output.mkdir()
+            args.gpu_ids = [0, 1, 2, 3, 4, 5]
+            specs = evaluate.load_runs(args, manifest, torch.device('cpu'), metadata_only=True)
+            with patch.object(base, 'write_plots') as plots:
+                parallel.parallel_bifurcations(args, manifest, specs)
+                self.assertEqual(plots.call_count, 2)
+            parameters, points = base.load_points_cache(args.output / 'bifurcation_cache.npz', 3)
+            np.testing.assert_array_equal(parameters, serial_parameters)
+            for component in base.COMPONENTS:
+                for actual, expected in zip(points[component][0], serial_points[component][0]):
+                    np.testing.assert_array_equal(actual, expected)
+                for actual_model, expected_model in zip(points[component][1], serial_points[component][1]):
+                    for actual, expected in zip(actual_model, expected_model):
+                        np.testing.assert_array_equal(actual, expected)
+            self.assertEqual(json.loads((args.output / 'diagnostics.json').read_text()), serial_diagnostics)
+            plan = json.loads((args.output / 'parallel_plan.json').read_text())
+            self.assertEqual([job['model'] for job in plan['jobs']], [run['label'] for run in runs])
+            with np.load(args.output / 'shared_sweep_inputs.npz') as shared:
+                for index, call in enumerate(forecasts.call_args_list):
+                    parameter_index = index // (len(runs) * args.rollouts)
+                    np.testing.assert_array_equal(call.args[2], shared['initial_x'][parameter_index:parameter_index + 1])
+                    np.testing.assert_allclose(call.args[3], shared['phi'][parameter_index:parameter_index + 1])
+
     def test_cli_selects_metadata_only_and_rejects_duplicate_gpus(self):
         argv = ['evaluate.py', 'bifurcations', '--data-root', 'data', '--run-root', 'models',
                 '--output', 'output', '--device', 'cpu', '--gpu-ids', '0', '1']

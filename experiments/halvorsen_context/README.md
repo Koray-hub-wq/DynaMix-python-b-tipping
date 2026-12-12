@@ -269,6 +269,63 @@ EVAL_CONTEXT=matched bash experiments/halvorsen_context/trajectories.sh
 # Entsprechend auch mit bifurcations.sh; separate Ausgabeordner.
 ```
 
+### Matched trainiert, fester Context bei der Inferenz
+
+Dieses Experiment verwendet ausschliesslich die drei vorhandenen `matched`-
+Checkpoints (`negative3`, `interleaved3`, `spanning5`). Es startet kein Training
+und erzeugt keine neuen Trainingsdaten. Alle Trajektorien und Bifurkationen
+werden mit Context von phi=-0.75 neu ausgewertet:
+
+```bash
+cd /export/home/klenkeit/DynaMix-python-b-tipping
+GPUS="0,1,2" GPU_ID=0 bash experiments/halvorsen_context/evaluate_matched_fixed.sh
+```
+
+`DATA_ROOT`, `RUN_ROOT` und `EXPERIMENT_ROOT` muessen zum vorhandenen Experiment
+passen. Die Standardpfade sind dieselben wie bei `run_all.sh`. Fuer die bereits
+trainierten groesseren Modelle mit 15 Experten, M=50 und P=5:
+
+```bash
+EXPERIMENT_ROOT="$PWD/results/halvorsen_context_phi_-0.75_e15_m50_p5/seed_8" \
+DATA_ROOT="$PWD/results/halvorsen_context_phi_-0.75/seed_8/datasets" \
+GPUS="0,1,2" GPU_ID=0 bash experiments/halvorsen_context/evaluate_matched_fixed.sh
+```
+
+Die Architektur wird aus den gespeicherten Modellkonfigurationen gelesen.
+Ergebnisse liegen separat unter `EXPERIMENT_ROOT/trajectories_matched_to_fixed/`
+und `EXPERIMENT_ROOT/bifurcations_matched_to_fixed/`. Die bisherigen Diagramme
+und Trajektorien bleiben erhalten. Die Bifurkationsplots enthalten Ground Truth
+und die drei `matched`-Modelle; es werden keine `fixed`-Checkpoints geladen.
+
+Fuer die Trajektorien werden dieselben gespeicherten `fixed_context.npy`-
+Fenster wie im urspruenglichen Experiment verwendet, ausschliesslich von
+phi=-0.75. Sie umfassen die ersten 500 Punkte des zurueckgehaltenen Testtails.
+x0 stammt aus der jeweiligen **Zieltrajektorie** am direkt folgenden Index 500;
+der erste vorhergesagte Punkt wird mit Index 501 verglichen. Auch wenn Context
+und Ziel von derselben Quelltrajektorie stammen, gibt es keine zeitliche
+Ueberlappung. Der Ziel-phi-Eingang bleibt der echte Parameter der Zieltrajektorie.
+Die Daten werden nicht anhand des fremden Contexts neu standardisiert.
+
+Fuer Bifurkationen stammt der Context aus `reference_context_pool.npy`, ebenfalls
+vom zurueckgehaltenen phi=-0.75-Testtail. Die Zieltrajektorie wird separat fuer
+jeden Sweep-Parameter simuliert; ihr x0 initialisiert die Vorhersage. Pro Rollout
+bleibt das Referenzfenster ueber alle Parameter und Modelle identisch. Standard
+ist ein Rollout; `ROLLOUTS=8` verwendet bei den urspruenglichen Daten alle acht
+Referenzfenster. Es wird kein Context aus der vorherzusagenden Sequenz entnommen.
+
+Einzelne Auswertungen und erneutes Plotten:
+
+```bash
+bash experiments/halvorsen_context/evaluate_matched_fixed.sh trajectories
+ROLLOUTS=8 GPUS="0,1,2" bash experiments/halvorsen_context/evaluate_matched_fixed.sh bifurcations
+# Gleiche Sweep-Einstellungen wie bei der Berechnung verwenden:
+ROLLOUTS=8 bash experiments/halvorsen_context/evaluate_matched_fixed.sh bifurcations --plot-only
+```
+
+Der neue Filter `--trained-context matched` steht auch bei direkten Aufrufen
+von `evaluate.py`, `trajectories.sh` und `bifurcations.sh` zur Verfuegung.
+`--eval-context fixed` legt davon unabhaengig den Context bei der Inferenz fest.
+
 Die mittleren Expertgewichte sind innerhalb desselben Checkpoints vergleichbar;
 Expertennummern verschiedener Trainings haben keine feste gemeinsame Bedeutung.
 Mehrere Seeds und Referenzfenster helfen, Unterschiede abzusichern.
