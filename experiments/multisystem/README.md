@@ -1,0 +1,221 @@
+# Gemeinsames DynaMix-Training mehrerer Systeme
+
+Dieser Serverteil braucht nur dieses Repository, dessen Python-Abhaengigkeiten
+und einen lokal vorbereiteten Datenordner. Externe Analyseordner und das
+Context-phi-Repository werden nicht benoetigt. Die Modellarchitektur und das
+bisherige Training unter `src/dynamix` werden wiederverwendet.
+
+## Daten lokal vorbereiten
+
+Die lokale Vorbereitung liegt unter
+`Master_Thesis/generate_trainingdata/multisystem/prepare_experiment.py` mit
+`dadras_halvorsen.json`. Dort stehen auch Anleitung und Erweiterungsschnittstelle.
+Der erzeugte Ordner heisst `dadras_halvorsen_15e_50m_5p` und enthaelt
+`manifest.json`, `evaluation`, `single`, `multi` und `transients`.
+
+Den **vollstaendigen Ordner** auf den Server kopieren nach:
+
+```text
+~/training_data/multisystem/dadras_halvorsen_15e_50m_5p
+```
+
+Die Quelltrajektorien und die lokale Datenvorbereitung muessen nicht auf den
+Server. Die Daten enthalten alle Parameter- und Systemzuordnungen fuer die
+spaetere Auswertung. Nach Aenderungen am Python-Code oder den Gleichungen
+neue Datenstaende beziehungsweise neue Ausgabepfade verwenden.
+
+## Starten
+
+Aus dem b-tipping-Repository:
+
+```bash
+# Vorab: Datenpruefung und Ausgabe aller fuenf Trainingsbefehle
+bash experiments/multisystem/train.sh --dry-run
+
+# Fuenf Trainings nacheinander auf GPU 2, danach Bifurkationsdiagramme
+GPU_ID=2 bash experiments/multisystem/run_all.sh
+
+# Fuenf Trainings gleichzeitig, je eines auf GPU 0 bis 4;
+# danach Bifurkationssweeps parallel auf denselben GPUs
+GPUS="0,1,2,3,4" bash experiments/multisystem/run_all.sh
+```
+
+Mit fuenf GPUs ist die Trainingszuordnung:
+
+| GPU | Training |
+| --- | --- |
+| 0 | single_vanilla |
+| 1 | multi_vanilla |
+| 2 | multi_cphi |
+| 3 | transients_vanilla |
+| 4 | transients_cphi |
+
+`GPUS` akzeptiert auch weniger GPUs sowie andere Indizes, beispielsweise
+`GPUS="0,2,4"`. Pro GPU laeuft hoechstens ein Trainingsprozess; weitere Jobs
+warten in ihrer jeweiligen GPU-Warteschlange. Die Bifurkationsauswertung
+beginnt, sobald alle fuenf Trainings erfolgreich abgeschlossen sind.
+`GPUS` hat Vorrang vor `GPU_ID`. `run_all.sh --dry-run` zeigt die fuenf
+Trainingsbefehle einschliesslich GPU-Zuordnung und startet keine Berechnung.
+
+Fuer die Bifurkationen werden die Parameterpunkte eines Systems auf die GPUs
+verteilt. Bei 320 Punkten und fuenf GPUs berechnet jede GPU 64 Punkte fuer
+alle Modelle; anschliessend werden die Ergebnisse zusammengefuehrt. Danach
+folgt das naechste System. So koennen auch mit nur zwei Systemen alle fuenf
+GPUs genutzt werden. Die drei Vergleichsuebersichten bleiben gleich.
+Die Teilprozesse verwenden globale Parameterindizes fuer die Zufallsseeds;
+GPU-Zahl und Aufteilung veraendern die simulierte Ground Truth nicht.
+
+Getrennt starten oder einen anderen GPU-Pool fuer Bifurkationen verwenden:
+
+```bash
+GPUS="0,1,2,3,4" bash experiments/multisystem/train.sh
+GPUS="0,1,2,3,4" bash experiments/multisystem/bifurcations.sh
+
+# Trainings auf fuenf, danach Bifurkationen auf drei GPUs
+GPUS="0,1,2,3,4" BIFURCATION_GPUS="0,2,4" bash experiments/multisystem/run_all.sh
+```
+
+Direkt mit Python ist dieselbe Auswahl ueber `--gpu-ids 0 1 2 3 4` moeglich.
+GPU-IDs muessen eindeutig und nichtnegativ sein; CUDA-Verfuegbarkeit wird
+vor dem Start aller angeforderten Prozesse geprueft. Scheitert ein Prozess,
+werden die anderen von diesem Starter gestarteten Prozesse beendet. Bereits
+abgeschlossene Trainings und gueltige Bifurkationsteilergebnisse bleiben
+erhalten. Fremde Prozesse werden nicht beeinflusst.
+
+Der Interpreter wird in `.venv314/bin/python`, `venv/bin/python` oder
+`.venv/bin/python` gesucht. Mit `PYTHON=/pfad/zur/umgebung/bin/python` laesst
+er sich festlegen. CUDA-Verfuegbarkeit wird vor Trainingsbeginn geprueft.
+`GPU_ID` bezieht sich auf die fuer den Prozess sichtbaren GPUs.
+
+Abweichende Daten-/Ergebnispfade:
+
+```bash
+DATA_ROOT=/pfad/zum/bundle RUN_ROOT=/pfad/zu/modellen GPU_ID=1 \
+  bash experiments/multisystem/train.sh
+
+DATA_ROOT=/pfad/zum/bundle RUN_ROOT=/pfad/zu/modellen OUTPUT_ROOT=/pfad/zu/bildern GPU_ID=1 \
+  bash experiments/multisystem/bifurcations.sh
+```
+
+Ohne `RUN_ROOT` wird `results/<Name-aus-Manifest>/models` verwendet.
+Shell-Dateien verwenden LF; `bash script.sh` funktioniert ohne `chmod`.
+Die Launcher geben zusaetzliche Optionen an den jeweiligen Python-Treiber
+weiter; `--help` ist auch direkt mit Python verfuegbar.
+
+## Die fuenf Laeufe
+
+| Ordner | Datenbedingung | Parametereingang |
+| --- | --- | --- |
+| single_vanilla | Ein Wert pro System: Dadras e=6.185714..., Halvorsen a=1.4 | keiner |
+| multi_vanilla | 8 Dadras- und 9 Halvorsen-Werte | keiner |
+| multi_cphi | exakt dieselben Mehrparameter-Fenster | Cphi in den Experten |
+| transients_vanilla | Mehrparameter-Fenster + ca. 30 % Transienten | keiner |
+| transients_cphi | exakt dieselben gemischten Fenster | Cphi in den Experten |
+
+Das Rezept legt 15 Experten, 50 latente Dimensionen pro Experte und 5 PWL fest;
+500 Epochen, 20 Batches/Epoche, Batchgroesse 8, Seed 8, Noise 0.02, RAdam von
+0.004 bis 0.00001 und Auswertung/Checkpoints alle 25 Epochen. Beide Varianten
+haben reine Zustandskontexte. `context_phi` wird nicht ins Modell eingespeist.
+Die phi-Dateien werden ausschliesslich bei Cphi uebergeben.
+
+Alle Laeufe verwenden denselben zurueckgehaltenen Mehrparameter-Test. Die
+Daten sind bereits normiert, deshalb deaktiviert der Starter eine erneute
+Normierung anhand des kurzen Evaluationskontexts. Die bisherigen Quellen
+haben per Trajektorie normierte Daten; neue Quellen koennen nach derselben
+Schnittstelle ausschliesslich Trainingsstatistiken verwenden.
+
+Zuerst nur die ersten drei Laeufe:
+
+```bash
+GPU_ID=2 bash experiments/multisystem/train.sh --phases single multi
+GPU_ID=2 bash experiments/multisystem/bifurcations.sh --groups single multi
+```
+
+Nur Vanilla auf allen vorbereiteten Bedingungen:
+
+```bash
+GPU_ID=2 bash experiments/multisystem/train.sh --models vanilla
+```
+
+Prozesslogs stehen in `<RUN_ROOT>/<Laufname>/training.log`. Vollstaendig
+abgeschlossene Laeufe werden bei erneutem Start nur dann uebersprungen, wenn
+Daten, Hyperparameter, Trainingscode und Checkpoint-Pruefsumme passen.
+Unvollstaendige Laeufe werden nicht automatisch fortgesetzt oder ueberschrieben;
+dafuer einen neuen `RUN_ROOT` waehlen. Einzelne fehlende Modellvarianten
+koennen mit `--phases ... --models ...` gestartet werden.
+
+## Bifurkationsdiagramme
+
+```bash
+GPU_ID=2 bash experiments/multisystem/bifurcations.sh
+
+# Nur gespeicherte Punkte neu zeichnen
+bash experiments/multisystem/bifurcations.sh --plot-only
+```
+
+Pro System werden 320 Parameterpunkte ueber den gesamten konfigurierten
+Bereich simuliert, mit 5000 Burn-in-Schritten, 500 Kontextpunkten und 15000
+Vorhersageschritten. Die ersten 1000 Vorhersageschritte werden vor der
+Maxima-Auswertung verworfen. Voreinstellung ist die z-Komponente (`--components 2`),
+dt=0.01 und ein Rollout. Eine andere Auswahl ist beispielsweise
+`--components 0 1 2 --rollouts 3`.
+
+**Alle Modelle erhalten pro Parameter und Rollout denselben echten Kontext
+und dieselbe Ground Truth.** Cphi erhaelt zusaetzlich den konstanten bekannten
+Parameter. Die Achsen zeigen lokale Maxima in standardisierten Koordinaten,
+wie die bisherige Bifurkationsauswertung. Die Simulation wird pro Trajektorie
+standardisiert; anschliessend werden dem Modell diese Koordinaten direkt
+uebergeben. Das ist eine Auswertung mit echtem Kontext am jeweiligen
+Sweep-Parameter, auch beim Modell mit Einparameter-Training.
+
+Unter `<RUN_ROOT>/../bifurcations` entstehen standardmaessig:
+
+```text
+comparison_single_component_2.png
+comparison_multi_component_2.png
+comparison_transients_component_2.png
+systems/dadras/<Modell>_component_2.png
+systems/halvorsen/<Modell>_component_2.png
+cache/*.npz
+bifurcation_summary.json
+```
+
+Die drei Uebersichten zeigen je System eine eigene Spalte und darunter Ground
+Truth, Vanilla und gegebenenfalls Cphi. Fuer jedes Modell und System gibt es
+zusaetzlich ein eigenes Bild mit Ground Truth. Blaue senkrechte Linien markieren
+die tatsaechlichen Trainingsparameter des jeweiligen Systems; in der
+Transientenbedingung schliesst das die zusaetzlichen Parameterpunkte ein.
+
+Caches enthalten Punkte, Identitaeten und Diagnosen. Geaenderte Daten,
+Checkpoints, Gleichungen oder Sweep-Einstellungen erfordern einen neuen
+Ausgabepfad oder ausdruecklich `--force-recompute`. `--plot-only` verlangt
+passende vorhandene Caches. Nichtendliche oder betragsmaessig ueber 1e6
+liegende Rollouts werden im Bild und in den Diagnosen gekennzeichnet und
+liefern keine Bifurkationspunkte. Sie werden nicht still als erfolgreich
+behandelt. `--max-abs-state` steuert diese Grenze.
+
+Bei mehreren GPUs liegen Teilcaches, Ausfuehrungsplan und Prozesslogs unter
+`bifurcations/workers/<System-und-Gruppen>/`. Nach einem Abbruch werden beim
+gleichen Sweep gueltige fertige Teile erneut verwendet. Fertige Gesamtcaches
+lassen sich auch mit einer anderen GPU-Anzahl neu zeichnen; GPU-Zuordnung und
+Aufteilung sind kein Bestandteil der inhaltlichen Cache-Identitaet.
+
+## Weitere Systeme
+
+Die Anzahl und Definition der Systeme kommen ausschliesslich aus dem lokalen
+Rezept und dem resultierenden Manifest. Die drei Uebersichten bekommen
+automatisch weitere Spalten. Mit `--systems lorenz rossler` lassen sich
+einzelne System-IDs auswaehlen, sofern sie im Bundle enthalten sind.
+
+`systems.py` enthaelt die bisherigen Gleichungen fuer Dadras, Halvorsen,
+Lorenz, Roessler (a oder c), TSUCS1 und die weiteren bisherigen Standardregime.
+Fuer ein neues System einen Callable `rhs(t, state, raw_parameter, **params)`
+in einem Modul innerhalb dieses Repositorys anlegen und im lokalen Rezept
+`definition.rhs="experiments.multisystem.mein_system:rhs"` angeben. Es wird
+lokal und auf dem Server dieselbe Gleichung verwendet; die Quelldatei wird
+in die Identitaetspruefung einbezogen.
+
+Die lokale Vorbereitung kann fehlende Ausgangsdatensaetze fuer neue Systeme
+mit `source_generation` und `--generate-missing-sources` erzeugen. Danach
+bleibt der Serverablauf unveraendert. Zusammen trainierte Systeme muessen
+dieselbe Beobachtungsdimension und kompatible Fensterformate haben.
