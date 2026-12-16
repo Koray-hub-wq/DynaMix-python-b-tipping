@@ -274,8 +274,9 @@ EVAL_CONTEXT=matched bash experiments/halvorsen_context/trajectories.sh
 
 ### Matched trainiert, fester Context bei der Inferenz
 
-Dieses Experiment verwendet ausschliesslich die drei vorhandenen `matched`-
-Checkpoints (`negative3`, `interleaved3`, `spanning5`). Es startet kein Training
+Dieses Experiment verwendet standardmaessig die drei vorhandenen `matched`-
+Checkpoints (`negative3`, `interleaved3`, `spanning5`) des groesseren Laufs mit
+15 Experten, M=50 und P=5. Es startet kein Training
 und erzeugt keine neuen Trainingsdaten. Alle Trajektorien und Bifurkationen
 werden mit Context von phi=-0.75 neu ausgewertet:
 
@@ -284,14 +285,18 @@ cd /export/home/klenkeit/DynaMix-python-b-tipping
 GPUS="0,1,2" GPU_ID=0 bash experiments/halvorsen_context/evaluate_matched_fixed.sh
 ```
 
-`DATA_ROOT`, `RUN_ROOT` und `EXPERIMENT_ROOT` muessen zum vorhandenen Experiment
-passen. Die Standardpfade sind dieselben wie bei `run_all.sh`. Fuer die bereits
-trainierten groesseren Modelle mit 15 Experten, M=50 und P=5:
+Die Standardmodelle und Ergebnisse liegen unter
+`results/halvorsen_context_phi_-0.75_e15_m50_p5/seed_8/`, die gemeinsam genutzten
+Daten weiterhin unter `results/halvorsen_context_phi_-0.75/seed_8/datasets/`.
+Der Launcher gibt vor der Auswertung die Architektur jedes Checkpoints aus.
+`DATA_ROOT`, `RUN_ROOT` und `EXPERIMENT_ROOT` koennen diese Auswahl explizit
+ueberschreiben. Nur die Bifurkationen des groesseren Laufs berechnen:
 
 ```bash
 EXPERIMENT_ROOT="$PWD/results/halvorsen_context_phi_-0.75_e15_m50_p5/seed_8" \
+RUN_ROOT="$PWD/results/halvorsen_context_phi_-0.75_e15_m50_p5/seed_8/models" \
 DATA_ROOT="$PWD/results/halvorsen_context_phi_-0.75/seed_8/datasets" \
-GPUS="0,1,2" GPU_ID=0 bash experiments/halvorsen_context/evaluate_matched_fixed.sh
+GPUS="0,1,2" GPU_ID=0 bash experiments/halvorsen_context/evaluate_matched_fixed.sh bifurcations
 ```
 
 Die Architektur wird aus den gespeicherten Modellkonfigurationen gelesen.

@@ -18,9 +18,9 @@ def parse_args(argv=None):
     parser.add_argument('--source', type=Path, default=Path(DEFAULT_SOURCE))
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--split', choices=SPLITS, required=True)
-    parser.add_argument('--experts', type=int, choices=(10, 40), required=True)
+    parser.add_argument('--experts', type=int, required=True)
     parser.add_argument('--latent-dim', type=int, default=30)
-    parser.add_argument('--pwl-units', type=int, choices=(2,), default=2)
+    parser.add_argument('--pwl-units', type=int, default=2)
     parser.add_argument('--phi-dim', type=int, choices=(0, 1), default=1)
     parser.add_argument('--weights-seed', type=int, default=8)
     parser.add_argument('--seed', type=int, default=8)
@@ -40,9 +40,11 @@ def parse_args(argv=None):
     parser.add_argument('--threads', type=int, default=4)
     parser.add_argument('--resume', action='store_true')
     args = parser.parse_args(argv)
-    if min(args.epochs, args.batch_size, args.batches_per_epoch, args.ssi,
+    if min(args.experts, args.epochs, args.batch_size, args.batches_per_epoch, args.ssi,
            args.teacher_forcing_interval) < 1 or args.latent_dim < 3:
         parser.error('Counts must be positive; latent-dim must be at least 3')
+    if not 1 <= args.pwl_units <= args.latent_dim:
+        parser.error('Need 1 <= pwl-units <= latent-dim')
     if not 0 <= args.alpha <= 1 or not 0 <= args.noise_level < float('inf'):
         parser.error('Need alpha in [0,1] and finite nonnegative noise')
     if not 0 < args.end_lr <= args.start_lr < float('inf'):

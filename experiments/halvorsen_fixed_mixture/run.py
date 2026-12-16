@@ -1,4 +1,4 @@
-"""Complete training and plots for 10 experts before starting 40 experts."""
+"""Complete training and plots for each expert count before starting the next."""
 from __future__ import annotations
 
 import argparse
@@ -22,9 +22,9 @@ def parse_args(argv=None):
     parser.add_argument('--analysis-dir', type=Path, default=Path(os.environ.get('ANALYSIS_DIR', '/export/home/klenkeit/diffrentbutconst_prams')))
     parser.add_argument('--device', choices=('cpu', 'cuda'), default=os.environ.get('DEVICE', 'cuda'))
     parser.add_argument('--gpus', type=int, nargs='+')
-    parser.add_argument('--expert-counts', type=int, choices=(10, 40), nargs='+', default=[10, 40])
+    parser.add_argument('--expert-counts', type=int, nargs='+', default=[10, 40])
     parser.add_argument('--splits', choices=SPLITS, nargs='+', default=list(SPLITS))
-    for name, default in {'seed': 8, 'weights-seed': 8, 'latent-dim': 30, 'phi-dim': 1,
+    for name, default in {'seed': 8, 'weights-seed': 8, 'latent-dim': 30, 'pwl-units': 2, 'phi-dim': 1,
                           'threads': 4, 'split-index': 80000, 'sequence-length': 200,
                           'epochs': 500, 'batch-size': 8, 'batches-per-epoch': 20,
                           'teacher-forcing-interval': 10, 'ssi': 25,
@@ -49,6 +49,10 @@ def parse_args(argv=None):
         parser.error('GPU IDs must be unique nonnegative integers')
     if len(set(args.expert_counts)) != len(args.expert_counts) or len(set(args.splits)) != len(args.splits):
         parser.error('Expert counts and splits must be unique')
+    if min(args.expert_counts) < 1:
+        parser.error('Expert counts must be positive')
+    if not 1 <= args.pwl_units <= args.latent_dim:
+        parser.error('Need 1 <= pwl-units <= latent-dim')
     if args.phi_dim not in (0, 1) or args.latent_dim < 3:
         parser.error('Need phi-dim 0/1 and latent-dim >= 3')
     if min(args.epochs, args.batch_size, args.batches_per_epoch, args.ssi, args.sequence_length,
@@ -61,7 +65,7 @@ def parse_args(argv=None):
             or not 0 < args.end_lr <= args.start_lr < float('inf')):
         parser.error('Invalid teacher forcing strength, noise or learning rate')
     if args.output_root is None:
-        args.output_root = REPO_ROOT / 'results/halvorsen_fixed_mixture' / f'seed_{args.seed}_w{args.weights_seed}_m{args.latent_dim}_p2_phi{args.phi_dim}'
+        args.output_root = REPO_ROOT / 'results/halvorsen_fixed_mixture' / f'seed_{args.seed}_w{args.weights_seed}_m{args.latent_dim}_p{args.pwl_units}_phi{args.phi_dim}'
     args.output_root = args.output_root.resolve()
     return args
 
@@ -71,7 +75,7 @@ def training_command(args, split, experts, gpu):
                '--output', str(args.output_root / 'models' / split / f'experts_{experts}'),
                '--split', split, '--experts', str(experts), '--device', args.device,
                '--gpu-id', str(gpu), '--resume']
-    for name in ('latent_dim', 'phi_dim', 'weights_seed', 'seed', 'split_index', 'sequence_length',
+    for name in ('latent_dim', 'pwl_units', 'phi_dim', 'weights_seed', 'seed', 'split_index', 'sequence_length',
                  'epochs', 'batch_size', 'batches_per_epoch', 'teacher_forcing_interval', 'alpha',
                  'start_lr', 'end_lr', 'noise_level', 'ssi', 'threads'):
         command.extend(['--' + name.replace('_', '-'), str(getattr(args, name))])

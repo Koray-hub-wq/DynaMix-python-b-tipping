@@ -118,7 +118,8 @@ bestehende Backend samt seiner Hilfsdateien verwendet:
 `/export/home/klenkeit/diffrentbutconst_prams/compare_model_bifurcation_diagrams.py`.
 
 Andere Pfade und Hyperparameter können als Umgebungsvariablen oder CLI-Flags
-gesetzt werden. PWL bleibt fest bei 2:
+gesetzt werden. Standard sind 10 und 40 Experten, M=30 und P=2. Andere positive
+Expertenzahlen und `1 <= P <= M` sind ebenfalls möglich:
 
 ```bash
 GPUS="0 1 2" LATENT_DIM=10 EPOCHS=1000 BATCH_SIZE=16 \
@@ -133,7 +134,20 @@ bash experiments/halvorsen_fixed_mixture/bifurcations.sh --gpus 0
 
 # Nur negative3 und 10 Experten, beispielsweise als Vorlauf:
 bash experiments/halvorsen_fixed_mixture/run_all.sh --splits negative3 --expert-counts 10
+
+# Alle drei Splits mit 15 Experten, je M=50 und P=5, inklusive Auswertungen:
+GPUS="0 1" bash experiments/halvorsen_fixed_mixture/run_all.sh \
+  --expert-counts 15 --latent-dim 50 --pwl-units 5
 ```
+
+Der 15×50/P5-Lauf verwendet unverändert die übrigen Trainingseinstellungen und
+speichert unter `results/halvorsen_fixed_mixture/seed_8_w8_m50_p5_phi1/`.
+Es entstehen drei Modelle (`negative3`, `spanning5`, `interleaved3`). Die
+Auswertungen liegen unter `trajectories/experts_15/` und `bifurcations/experts_15/`.
+`PWL_UNITS=5` ist alternativ zu `--pwl-units 5` möglich. Bei getrennten Stufen
+dieselben Größen und denselben Ergebnisordner verwenden. Bei einer festen
+Mischung teilen die Experten weiterhin den latenten Zustand und die fünf
+ReLU-Koordinaten; es sind keine 75 unabhängigen PWL-Einheiten.
 
 Weitere Optionen: `--source`, `--split-index`, `--sequence-length`,
 `--teacher-forcing-interval`, `--batches-per-epoch`, `--noise-level`,

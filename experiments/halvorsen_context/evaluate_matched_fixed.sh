@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reuse matched checkpoints; replace only the inference context with phi=-0.75.
+# Reuse the large (15 experts, M=50, P=5) matched checkpoints with phi=-0.75 context.
 set -euo pipefail
 
 task="${1:-all}"
@@ -8,12 +8,19 @@ case "$task" in
   all|trajectories|bifurcations) ;;
   -h|--help)
     echo 'Usage: bash experiments/halvorsen_context/evaluate_matched_fixed.sh [all|trajectories|bifurcations] [evaluation options]'
-    echo 'Set DATA_ROOT, RUN_ROOT and EXPERIMENT_ROOT to the existing experiment. No training is started.'
+    echo 'Defaults: existing e15_m50_p5 models and original shared datasets. No training is started.'
+    echo 'DATA_ROOT, RUN_ROOT and EXPERIMENT_ROOT can explicitly select another experiment.'
     exit 0 ;;
   *) echo "Unknown task: $task. Use all, trajectories or bifurcations." >&2; exit 2 ;;
 esac
 
-source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+launcher_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+export REPO_ROOT="${REPO_ROOT:-$(cd -- "$launcher_dir/../.." && pwd)}"
+# The larger models reuse the original datasets; export both roots to child scripts.
+export EXPERIMENT_ROOT="${EXPERIMENT_ROOT:-$REPO_ROOT/results/halvorsen_context_phi_-0.75_e15_m50_p5/seed_${SEED:-8}}"
+export RUN_ROOT="${RUN_ROOT:-$EXPERIMENT_ROOT/models}"
+export DATA_ROOT="${DATA_ROOT:-$REPO_ROOT/results/halvorsen_context_phi_-0.75/seed_${SEED:-8}/datasets}"
+source "$launcher_dir/common.sh"
 
 # Verify the actual saved pool, which may differ from environment defaults.
 "$PYTHON" -c '
@@ -28,6 +35,9 @@ for split in manifest["splits"]:
     for path in (directory / "config.json", directory / "checkpoints/final_model.safetensors"):
         if not path.is_file():
             raise FileNotFoundError(f"Missing trained matched model: {path}. Set RUN_ROOT to the existing models.")
+    config = json.loads((directory / "config.json").read_text(encoding="utf-8-sig"))
+    print("{}/matched: experts={}, M={}, P={}".format(
+        split, config["experts"], config["latent_dim"], config["pwl_units"]), flush=True)
 ' "$DATA_ROOT" "$RUN_ROOT"
 
 echo "Evaluating matched checkpoints from: $RUN_ROOT"

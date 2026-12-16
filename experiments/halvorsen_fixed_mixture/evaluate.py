@@ -326,7 +326,7 @@ def parse_args(argv=None):
     parser.add_argument('--run-root', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--split-index', type=int, default=80000)
-    parser.add_argument('--expert-counts', type=int, choices=(10, 40), nargs='+', default=[10, 40])
+    parser.add_argument('--expert-counts', type=int, nargs='+', default=[10, 40])
     parser.add_argument('--splits', choices=SPLITS, nargs='+', default=list(SPLITS))
     parser.add_argument('--analysis-dir', type=Path, default=Path('/export/home/klenkeit/diffrentbutconst_prams'))
     parser.add_argument('--device', choices=('cpu', 'cuda'), default='cuda')
@@ -355,6 +355,8 @@ def parse_args(argv=None):
         parser.error('Invalid forecast/sweep/batch/integration settings')
     if len(set(args.expert_counts)) != len(args.expert_counts) or len(set(args.splits)) != len(args.splits):
         parser.error('Expert counts and splits must be unique')
+    if min(args.expert_counts) < 1:
+        parser.error('Expert counts must be positive')
     return args
 
 
