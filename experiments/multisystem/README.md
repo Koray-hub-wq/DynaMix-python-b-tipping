@@ -200,6 +200,77 @@ gleichen Sweep gueltige fertige Teile erneut verwendet. Fertige Gesamtcaches
 lassen sich auch mit einer anderen GPU-Anzahl neu zeichnen; GPU-Zuordnung und
 Aufteilung sind kein Bestandteil der inhaltlichen Cache-Identitaet.
 
+## 3D-Trajektorien an frei gewaehlten Parametern
+
+Ein zusaetzliches Skript verwendet dieselben Systemdefinitionen und denselben
+Checkpoint-Lader. Es benoetigt keine neuen Trainingsdaten und veraendert keine
+Trainingslaeufe. Vom Repository-Verzeichnis aus zum Beispiel:
+
+```bash
+.venv314/bin/python experiments/multisystem/trajectories.py \
+  --data-root "$HOME/training_data/multisystem/dadras_halvorsen_15e_50m_5p" \
+  --model-dir results/dadras_halvorsen_15e_50m_5p/models/multi_cphi \
+  --system dadras 5.2 6.185714285714286 6.4 \
+  --system halvorsen 1.4 1.75 2.1 \
+  --gpu-id 0
+```
+
+`--system <ID> <Parameterwerte...>` beliebig oft wiederholen. Die IDs und
+Gleichungen kommen aus `manifest.json`; das funktioniert auch fuer weitere
+dreidimensionale Systeme im Bundle. `--model-dir` kann auf jeden passenden
+Vanilla- oder Cphi-Lauf zeigen. Cphi bekommt den korrekt umgerechneten,
+konstanten Parameter, Vanilla bekommt keinen Parameterinput.
+
+Pro Parameter werden standardmaessig **12000 Punkte** mit der systemeigenen
+Schrittweite simuliert: **2000 Kontextpunkte**, danach **10000 frei generierte
+Vorhersageschritte**, ohne weitere Ground Truth waehrend der Vorhersage. Davor
+liegt der Burn-in aus dem Manifest (hier 5000 Schritte). Mit
+`--burn-in-steps 0` entfaellt dieser. `--context-steps`, `--forecast-steps` und
+`--mse-steps` passen die Laengen an. Anders als in der Bifurkationsauswertung
+werden Mittelwert und Standardabweichung hier **nur aus dem Kontext** bestimmt;
+derselbe Transform gilt fuer Vorhersage und zukuenftige Ground Truth.
+
+Jedes Bild zeigt die beiden 3D-Trajektorien nebeneinander mit gemeinsamen
+Achsengrenzen. **DH und D_STSP** verwenden alle 10000 Vorhersageschritte mit
+den bestehenden Metrikfunktionen; **MSE** ist das Mittel der quadrierten
+Abweichungen ueber die ersten 500 Vorhersageschritte und alle drei Komponenten,
+in den gemeinsamen standardisierten Koordinaten. Alle drei Werte stehen auf
+dem Bild und werden auch im Terminal ausgegeben. Histogramm-Bins und
+Spektrenglaettung kommen aus den Trainingseinstellungen des Manifests.
+
+Die Voreinstellung fuer die Ausgabe ist
+`<Repository>/results/<Bundle-Name>/trajectories/<Modellname>/`.
+Experiment und Modell werden automatisch aus Manifest und `--model-dir`
+bestimmt. Fuer den Beispielaufruf entsteht damit:
+
+```text
+results/dadras_halvorsen_15e_50m_5p/trajectories/
+  multi_cphi/
+    dadras/<Parameter>.png
+    dadras/<Parameter>.npz
+    halvorsen/<Parameter>.png
+    halvorsen/<Parameter>.npz
+    metrics.json
+```
+
+Die NPZ-Dateien enthalten Kontext, zukuenftige Ground Truth, rohe Vorhersage,
+Normierungsstatistiken und den Simulationsanfangszustand. `metrics.json`
+enthaelt alle Parameter, Seeds, Metriken und die Checkpoint-Pruefsumme des
+aktuellen Aufrufs. Weitere Modelle bekommen eigene Unterordner neben
+`multi_cphi`, beispielsweise `multi_vanilla` oder `single_vanilla`.
+`--output-root` ersetzt bei Bedarf den gesamten modellspezifischen Ausgabeordner.
+Der Seed haengt von System und Parameter ab, unabhaengig von Listenreihenfolge
+und Modellwahl; damit sind getrennte Modellvergleiche reproduzierbar.
+`--seed` ueberschreibt den Manifest-Seed, `--device cpu` erlaubt CPU-Auswertung.
+
+Nichtendliche oder betragsmaessig ueber 1e6 liegende Vorhersagen werden als
+divergiert markiert; das Bild zeigt dann den gueltigen Anfang und der NPZ-Cache
+bewahrt die ganze Vorhersage. DH/D_STSP werden in diesem Fall nicht berechnet.
+Die MSE bleibt verfuegbar, wenn die ersten 500 Schritte gueltig waren.
+Undefinierte Metriken erscheinen als `n/a` im Plot bzw. `null` in JSON.
+Die ODE-Simulation bricht ab, falls die bestehende Ableitungsgrenze eingreift,
+damit keine kuenstlich begrenzte Trajektorie als Ground Truth dient.
+
 ## Weitere Systeme
 
 Die Anzahl und Definition der Systeme kommen ausschliesslich aus dem lokalen
