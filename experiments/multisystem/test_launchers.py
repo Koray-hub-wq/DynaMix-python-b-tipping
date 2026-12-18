@@ -57,6 +57,23 @@ class LauncherTest(unittest.TestCase):
             for gpu, command in enumerate(commands):
                 self.assertIn(f"--gpu_id {gpu}", command)
             self.assertFalse((root / "runs").exists())
+            manifest["experiment"] = {"phases": ["multi", "transients"],
+                "pretrained_models": ["dynamix-3d-alrnn-v1.0", "dynamix-6d-alrnn-v1.0"],
+                "trajectories": {"parameters": {"dadras": [6.39], "halvorsen": [1.93]},
+                                 "context_steps": 2, "forecast_steps": 4, "mse_steps": 2}}
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            result = subprocess.run([bash, "experiments/multisystem/run_holdout.sh", "--dry-run"],
+                                    cwd=REPO, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            self.assertEqual(result.stdout.count("dynamix.training.training_setup"), 4)
+            self.assertNotIn("single_vanilla", result.stdout)
+            result = subprocess.run([bash, "experiments/multisystem/trajectories.sh", "--dry-run"],
+                                    cwd=REPO, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            self.assertEqual(len(result.stdout.splitlines()), 6)
+            self.assertIn("--pretrained-model dynamix-3d-alrnn-v1.0", result.stdout)
+            self.assertIn("--pretrained-model dynamix-6d-alrnn-v1.0", result.stdout)
+            self.assertFalse((root / "runs").exists())
 
 
 if __name__ == "__main__":

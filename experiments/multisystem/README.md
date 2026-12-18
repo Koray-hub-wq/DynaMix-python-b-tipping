@@ -271,6 +271,96 @@ Undefinierte Metriken erscheinen als `n/a` im Plot bzw. `null` in JSON.
 Die ODE-Simulation bricht ab, falls die bestehende Ableitungsgrenze eingreift,
 damit keine kuenstlich begrenzte Trajektorie als Ground Truth dient.
 
+## Wiederholung mit Dadras-Holdout und zwei Original-Pretrained-Baselines
+
+Das separate Experiment heisst `dadras_halvorsen_15e_50m_5p_dadras_lt6p2`.
+Der lokale Helfer `generate_trainingdata/multisystem/derive_bundle.py` filtert
+den vollstaendigen bisherigen Datenordner mit `dadras_halvorsen_holdout.json`:
+Dadras e in **[6.2, 6.4] wird aus allen Trainingsfenstern entfernt**, sowohl
+aus Attraktoren als auch aus Transienten und ihren Kontexten. Halvorsen,
+Testdaten, physikalische Gleichungen, Parameter-Normierung und Hyperparameter
+bleiben erhalten. Die Auswertung reicht weiterhin bis e=6.4.
+
+Die Budgets bleiben 1152 Attraktorfenster bzw. zusaetzlich 494 Transientenfenster
+je System (30.0122 % Transienten). Erlaubte Dadras-Fenster werden gleichmaessig
+nach Parametergruppen wiederholt, um die entfernten zu ersetzen. Alle erlaubten
+alten Fenster bleiben dabei enthalten. Halvorsen-Fenster bleiben exakt erhalten.
+`window_parent_indices.npy` und `window_parent_condition.npy` dokumentieren
+jede Wiederverwendung; es werden keine neuen unabhaengigen Beobachtungen
+behauptet. Es gibt sieben Dadras-Attraktorparameter, zusaetzlich 62 erlaubte
+Transientenparameter und insgesamt 68 unterschiedliche Dadras-Trainingswerte
+in der Transientenbedingung. Die obere Grenze dort ist e=6.1887326.
+
+Den neuen lokalen Datenordner komplett nach
+`~/training_data/multisystem/dadras_halvorsen_15e_50m_5p_dadras_lt6p2/` kopieren.
+Er enthaelt `manifest.json`, `evaluation/`, `multi/` und `transients/`.
+Das Einparameter-Training und dessen Plots sind in diesem Experiment entfallen.
+
+Im b-tipping-Repository auf dem Server:
+
+```bash
+GPUS="0,1,2,3,4" bash experiments/multisystem/run_holdout.sh --dry-run
+GPUS="0,1,2,3,4" bash experiments/multisystem/run_holdout.sh
+```
+
+Der Probelauf validiert das Bundle und zeigt die **vier** Trainingsbefehle.
+Beim echten Start werden zuerst die beiden Original-HF-Assets aufgeloest,
+dann laufen die vier Trainings, danach die Bifurkationssweeps und automatisch
+die Trajektorienauswertung. Die GPU-Pools funktionieren wie beim bisherigen
+Experiment; sechs Auswertungsmodelle werden bei fuenf GPUs entsprechend
+eingereiht. Fuer die Auswertung allein:
+
+```bash
+DATA_ROOT="$HOME/training_data/multisystem/dadras_halvorsen_15e_50m_5p_dadras_lt6p2" \
+  GPUS="0,1,2,3,4" bash experiments/multisystem/trajectories.sh
+```
+
+**Die Original-Laderoute wurde wiedergefunden:**
+`generate_trainingdata/diffrentbutconst_prams/pretrained_vs_phi_median_slides_server.py`
+laedt `load_hf_model` und `DynaMixForecaster` aus `Dynamix_original` mit
+expliziter Modul-Isolation. `pretrained.py` verwendet genau diesen Weg fuer
+`dynamix-3d-alrnn-v1.0` und `dynamix-6d-alrnn-v1.0`. Standardpfad ist das
+Nachbar-Repository `~/Dynamix_original`; mit `PRETRAINED_REPO_ROOT` bzw.
+`--pretrained-repo-root` kann dessen Pfad geaendert werden. Der 6D-Forecaster
+uebernimmt die vorhandene `pos_embedding`-Einbettung der drei beobachteten
+Komponenten und gibt deren drei Vorhersagekomponenten zurueck. Wie im frueheren
+Vergleich bleibt seine interne Kontext-Standardisierung eingeschaltet;
+die inverse Transformation liefert die gemeinsamen Auswertungskoordinaten.
+
+Configs und Gewichte kommen aus `DurstewitzLab/dynamix`, vorhandene HF-Caches
+werden verwendet. Die Assets, Originalquellen und Konfigurationen werden fuer
+die Auswertung gehasht; Worker laden genau die zuvor aufgeloesten Assets mit
+dem Original-Lader. Neue Trainings und beide Baselines erhalten denselben
+echten Kontext und dieselbe Ground Truth je Parameter.
+
+Unter `results/dadras_halvorsen_15e_50m_5p_dadras_lt6p2/` entstehen:
+
+```text
+models/{multi_vanilla,multi_cphi,transients_vanilla,transients_cphi}/
+bifurcations/comparison_{multi,transients}_component_2.png
+bifurcations/systems/<DS>/<Modell>_component_2.png
+trajectories/<Modell>/<DS>/<Parameter>.png
+trajectories/<Modell>/<DS>/<Parameter>.npz
+trajectories/<Modell>/metrics.json
+trajectories/<Modell>/evaluation.log
+trajectories/comparisons/{multi,transients}/<DS>/<Parameter>.png
+```
+
+`<Modell>` umfasst die vier neuen Laeufe sowie `pretrained_3d` und
+`pretrained_6d`. Beide Baselines erscheinen in jedem gruppierten
+Bifurkationsvergleich; der ausgesparte Dadras-Bereich ist orange hinterlegt,
+tatsaechliche Trainingsparameter bleiben blau markiert. Dazu gibt es je
+Baseline und System ein eigenes Bifurkationsdiagramm gegen Ground Truth.
+
+Fuenf Parameter je System werden wie zuletzt ausgewertet: Dadras
+`4.91 5.29 5.65 6.03 6.39`, Halvorsen `1.405 1.58 1.76 1.93 2.095`.
+Damit entstehen **60 einzelne 3D-Vergleichsbilder** und **20 gemeinsame Bilder**,
+die Ground Truth, Vanilla, Cphi und beide Pretrained-Baselines zusammen zeigen.
+Die gemeinsamen Bilder werden aus den gespeicherten Arrays erstellt; Kontext
+und Ground Truth werden vorher auf exakte Uebereinstimmung geprueft.
+Laengen und Metriken bleiben 2000 Kontextpunkte, 10000 Vorhersageschritte,
+DH/D_STSP ueber den ganzen Forecast und MSE ueber dessen erste 500 Schritte.
+
 ## Weitere Systeme
 
 Die Anzahl und Definition der Systeme kommen ausschliesslich aus dem lokalen

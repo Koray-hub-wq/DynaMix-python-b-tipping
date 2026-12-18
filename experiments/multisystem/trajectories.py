@@ -11,6 +11,7 @@ import torch
 from bifurcations import REPO, load_models, plt
 from gpu_pool import check_devices
 from systems import file_hash, fingerprint, read_json, simulate, write_json
+import pretrained
 
 sys.path.insert(0, str(REPO / "src"))
 from dynamix.metrics.metrics import geometrical_misalignment, temporal_misalignment
@@ -37,7 +38,7 @@ def measure(prediction, truth, mse_steps=500, n_bins=30, smoothing=20):
     return row
 
 
-def forecast_case(system, forecaster, phi_dim, args, device, seed):
+def forecast_case(system, forecaster, phi_dim, args, device, seed, *, original=False):
     physical, initial_state = simulate(
         system["definition"], args.parameter, args.context_steps + args.forecast_steps,
         system["dt"], np.random.default_rng(seed), burn_in=args.burn_in_steps, reject_clipped=True)
@@ -53,7 +54,7 @@ def forecast_case(system, forecaster, phi_dim, args, device, seed):
         kwargs["phi_future"] = torch.full((args.forecast_steps, 1, 1), phi, device=device)
     torch.manual_seed(seed)  # Reproducible gating noise, also across separate model comparisons.
     with torch.no_grad():
-        prediction = forecaster.forecast(context, args.forecast_steps, standardize=False, **kwargs)
+        prediction = forecaster.forecast(context, args.forecast_steps, standardize=original, **kwargs)
     arrays = {"context": trajectory[:args.context_steps], "truth": trajectory[args.context_steps:],
               "prediction": prediction[:, 0].cpu().numpy(), "normalization_mean": mean,
               "normalization_std": std, "initial_state": np.asarray(initial_state)}
@@ -93,7 +94,10 @@ def plot_comparison(path, arrays, row, model_name, mse_steps):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, required=True, help="Prepared bundle containing manifest.json")
-    parser.add_argument("--model-dir", type=Path, required=True, help="Run directory containing config.json and checkpoints/")
+    model_group = parser.add_mutually_exclusive_group(required=True)
+    model_group.add_argument("--model-dir", type=Path, help="Run directory containing config.json and checkpoints/")
+    model_group.add_argument("--pretrained-model", choices=pretrained.NAMES)
+    pretrained.add_arguments(parser)
     parser.add_argument("--system", action="append", nargs="+", required=True, metavar="ID_OR_VALUE",
                         help="Repeat for each system, e.g. --system dadras 5.2 6.185714 --system halvorsen 1.4 1.8")
     parser.add_argument("--output-root", type=Path, help="Default: results/<bundle-name>/trajectories/<model-name>")
@@ -124,30 +128,42 @@ def main(argv=None):
         if not np.isfinite(parameters).all():
             parser.error("Parameters must be finite")
         cases.extend((identifier, value) for value in parameters)
-    directory = args.model_dir.resolve()
-    config = read_json(directory / "config.json")
-    phi_dim = int(config["phi_dim"])
+    if args.pretrained_model:
+        item = pretrained.information([args.pretrained_model], args.pretrained_repo_root)[0]
+        label, phi_dim = item["label"], 0
+        model_reference = args.pretrained_model
+    else:
+        directory = args.model_dir.resolve()
+        config = read_json(directory / "config.json")
+        phi_dim = int(config["phi_dim"])
+        item = {"config": config, "checkpoint": directory / "checkpoints" / "final_model.safetensors"}
+        label, model_reference = directory.name, str(directory)
     if phi_dim not in (0, 1) or manifest["window_layout"]["observation_dim"] != 3:
         parser.error("This evaluator supports 3D models with phi_dim 0 or 1")
-    checkpoint = directory / "checkpoints" / "final_model.safetensors"
+    checkpoint = item["checkpoint"]
     check_devices(args.device, [args.gpu_id])
     device = torch.device(f"cuda:{args.gpu_id}" if args.device == "cuda" else "cpu")
     torch.set_num_threads(manifest["training"]["threads"])
-    _, model, forecaster = load_models([{"config": config, "checkpoint": checkpoint}], device)[0]
-    if model.N != 3:
+    _, model, forecaster = load_models([item], device)[0]
+    if model.N != 3 and not args.pretrained_model:
         parser.error("The checkpoint must have three observation dimensions")
-    output = (args.output_root or REPO / "results" / manifest["name"] / "trajectories" / directory.name).resolve()
-    summary = {"model": str(directory), "checkpoint_sha256": file_hash(checkpoint),
+    output = (args.output_root or REPO / "results" / manifest["name"] / "trajectories" / label).resolve()
+    summary = {"model": model_reference, "checkpoint_sha256": file_hash(checkpoint),
                "bundle_identity": manifest["identity"], "settings": {"context_steps": args.context_steps,
                "forecast_steps": args.forecast_steps, "mse_steps": args.mse_steps,
                "burn_in_steps": args.burn_in_steps, "normalization": "context_only",
                "device": str(device)}, "results": []}
     seed = manifest["seed"] if args.seed is None else args.seed
-    for identifier, parameter in dict.fromkeys(cases):
+    if args.pretrained_model:
+        summary["pretrained"] = {key: item[key] for key in ("model_name", "repo_root", "source_hashes", "config_sha256")}
+    cases = list(dict.fromkeys(cases))
+    for index, (identifier, parameter) in enumerate(cases, 1):
+        print(f"{label} on {device}: trajectory {index}/{len(cases)}, {identifier}={parameter:g}; "
+              f"simulating and forecasting {args.forecast_steps} steps", flush=True)
         args.parameter = parameter
         system = systems[identifier]
         case_seed = int(fingerprint([seed, identifier, parameter])[:8], 16)
-        arrays = forecast_case(system, forecaster, phi_dim, args, device, case_seed)
+        arrays = forecast_case(system, forecaster, phi_dim, args, device, case_seed, original=bool(args.pretrained_model))
         row = {"system": identifier, "parameter_name": system["definition"]["parameter"],
                "parameter": parameter, "seed": case_seed, "dt": system["dt"],
                **measure(arrays["prediction"], arrays["truth"], args.mse_steps,
@@ -155,7 +171,7 @@ def main(argv=None):
         prefix = output / identifier / str(parameter).replace(".", "p")
         prefix.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(str(prefix) + ".npz", **arrays)
-        plot_comparison(str(prefix) + ".png", arrays, row, directory.name, args.mse_steps)
+        plot_comparison(str(prefix) + ".png", arrays, row, label, args.mse_steps)
         row["figure"] = str(prefix) + ".png"
         summary["results"].append(row)
         write_json(output / "metrics.json", summary)

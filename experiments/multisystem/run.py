@@ -59,7 +59,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--run-root", type=Path)
-    parser.add_argument("--phases", nargs="+", choices=("single", "multi", "transients"), default=["single", "multi", "transients"])
+    parser.add_argument("--phases", nargs="+", choices=("single", "multi", "transients"))
     parser.add_argument("--models", nargs="+", choices=("vanilla", "cphi"), default=["vanilla", "cphi"])
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--gpu-id", type=int, default=0)
@@ -72,6 +72,7 @@ def main():
     gpu_ids = resolve_gpu_ids(args.gpu_ids, args.gpu_id)
     root = args.data_root.resolve()
     manifest = read_json(root / "manifest.json")
+    args.phases = args.phases or manifest.get("experiment", {}).get("phases", ["single", "multi", "transients"])
     runs = (args.run_root or REPO / "results" / manifest["name"] / "models").resolve()
     jobs = selected_jobs(args.phases, args.models)
     if not jobs:

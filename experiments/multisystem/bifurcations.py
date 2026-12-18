@@ -19,12 +19,14 @@ from systems import file_hash, fingerprint, read_json, rhs_identity, simulate, w
 from run import JOBS, REPO, validate_bundle
 from gpu_pool import check_devices, resolve_gpu_ids
 from parallel_bifurcations import compute_parallel, save_points
+import pretrained
 
 sys.path.insert(0, str(REPO))
 
 LABELS = {"single_vanilla": "Vanilla, one parameter per system",
           "multi_vanilla": "Vanilla, all training parameters", "multi_cphi": "Cphi, all training parameters",
-          "transients_vanilla": "Vanilla, attractors + transients", "transients_cphi": "Cphi, attractors + transients"}
+          "transients_vanilla": "Vanilla, attractors + transients", "transients_cphi": "Cphi, attractors + transients",
+          "pretrained_3d": "Pretrained DynaMix 3D", "pretrained_6d": "Pretrained DynaMix 6D"}
 
 
 def peaks(values):
@@ -59,12 +61,17 @@ def checkpoint_info(run_root, jobs, manifest):
 
 def load_models(information, device):
     import torch
+    pretrained.activate_repo(REPO)
     sys.path.insert(0, str(REPO / "src"))
     from dynamix.model.dynamix import DynaMix
     from dynamix.model.forecaster import DynaMixForecaster
     from safetensors.torch import load_file
     loaded = []
     for item in information:
+        if item.get("kind") == "pretrained":
+            model, forecaster = pretrained.load_original(item, device)
+            loaded.append((item, model, forecaster))
+            continue
         config = item["config"]
         state = load_file(str(item["checkpoint"]), device=str(device))
         model = DynaMix(M=config["latent_dim"], N=int(state["B"].shape[0]), P=config["pwl_units"],
@@ -79,11 +86,14 @@ def load_models(information, device):
 
 def cache_identity(manifest, system, information, settings):
     source_files = [Path(__file__), Path(__file__).with_name("systems.py"),
-                    Path(__file__).with_name("parallel_bifurcations.py"), Path(__file__).with_name("gpu_pool.py")]
+                    Path(__file__).with_name("parallel_bifurcations.py"), Path(__file__).with_name("gpu_pool.py"),
+                    Path(pretrained.__file__)]
     source_files += sorted((REPO / "src" / "dynamix" / "model").glob("*.py"))
     return {"bundle": manifest["identity"], "system": system, "settings": settings,
             "checkpoints": {item["label"]: item["sha256"] for item in information},
             "configs": {item["label"]: item["config"] for item in information},
+            "pretrained": {item["label"]: {key: item[key] for key in ("model_name", "source_hashes", "config_sha256")}
+                           for item in information if item.get("kind") == "pretrained"},
             "rhs": rhs_identity(system["definition"]),
             "code": {path.name: file_hash(path) for path in source_files}}
 
@@ -119,7 +129,8 @@ def compute_points(system, loaded, settings, seed, device, system_index, paramet
                 kwargs = {}
                 if item["variant"] == "cphi":
                     kwargs["phi_future"] = torch.full((forecast_steps, 1, 1), phi, device=device)
-                prediction = forecaster.forecast(context, forecast_steps, standardize=False, **kwargs)
+                prediction = forecaster.forecast(context, forecast_steps,
+                    standardize=item.get("kind") == "pretrained", **kwargs)
                 prediction = prediction[:, 0].cpu().numpy()
                 finite = bool(np.isfinite(prediction).all())
                 bounded = finite and bool(np.max(np.abs(prediction)) <= settings["max_abs_state"])
@@ -136,6 +147,8 @@ def compute_points(system, loaded, settings, seed, device, system_index, paramet
 
 def draw_axis(ax, points, system, component, title, markers=None, invalid=0):
     ax.scatter(points[0], points[1], s=0.5, color="black", alpha=.6, linewidths=0, rasterized=True)
+    for low, high in system.get("training_exclusions", []):
+        ax.axvspan(low, high, color="tab:orange", alpha=.12, zorder=-1)
     if markers is not None:
         for index, value in enumerate(markers):
             ax.axvline(value, color="tab:blue", alpha=.4, linewidth=1.1, zorder=0,
@@ -155,15 +168,17 @@ def draw_axis(ax, points, system, component, title, markers=None, invalid=0):
 def write_figures(output, manifest, selected_systems, points, diagnostics, groups, components):
     all_written = []
     for component in components:
+        baselines = [name for name in ("pretrained_3d", "pretrained_6d")
+                     if f"{name}_{component}" in points[selected_systems[0]["id"]]]
         for group in groups:
             variants = [f"{phase}_{variant}" for phase, variant in JOBS if phase == group]
-            row_names = ["truth", *variants]
+            row_names = ["truth", *variants, *baselines]
             fig, axes = plt.subplots(len(row_names), len(selected_systems),
                                      figsize=(8*len(selected_systems), 3.2*len(row_names)),
                                      squeeze=False, sharey="col", sharex="col")
             for col, system in enumerate(selected_systems):
                 for row, name in enumerate(row_names):
-                    markers = (None if name == "truth" else
+                    markers = (None if name == "truth" or name in baselines else
                                manifest["datasets"][group]["training_parameters"][system["id"]])
                     invalid = sum(not d["bounded"] for d in diagnostics[system["id"]] if d["model"] == name)
                     draw_axis(axes[row, col], points[system["id"]][f"{name}_{component}"], system, component,
@@ -179,12 +194,13 @@ def write_figures(output, manifest, selected_systems, points, diagnostics, group
             for system in selected_systems:
                 directory = output / "systems" / system["id"]
                 directory.mkdir(parents=True, exist_ok=True)
-                for name in variants:
+                for name in [*variants, *(baselines if group == groups[0] else [])]:
                     fig, axes = plt.subplots(2, 1, figsize=(12, 7), sharex=True, sharey=True)
                     draw_axis(axes[0], points[system["id"]][f"truth_{component}"], system, component, "Ground Truth")
                     invalid = sum(not d["bounded"] for d in diagnostics[system["id"]] if d["model"] == name)
                     draw_axis(axes[1], points[system["id"]][f"{name}_{component}"], system, component,
-                              LABELS[name], manifest["datasets"][group]["training_parameters"][system["id"]], invalid)
+                              LABELS[name], None if name in baselines else
+                              manifest["datasets"][group]["training_parameters"][system["id"]], invalid)
                     fig.tight_layout()
                     target = directory / f"{name}_component_{component}.png"
                     fig.savefig(target, dpi=160)
@@ -198,7 +214,9 @@ def main():
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--run-root", type=Path)
     parser.add_argument("--output-root", type=Path)
-    parser.add_argument("--groups", nargs="+", choices=("single", "multi", "transients"), default=["single", "multi", "transients"])
+    parser.add_argument("--groups", nargs="+", choices=("single", "multi", "transients"))
+    parser.add_argument("--pretrained-models", nargs="*", choices=pretrained.NAMES)
+    pretrained.add_arguments(parser)
     parser.add_argument("--systems", nargs="+")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--gpu-id", type=int, default=0)
@@ -215,11 +233,15 @@ def main():
         raise ValueError("Choose plot-only or force-recompute")
     root = args.data_root.resolve()
     manifest = read_json(root / "manifest.json")
+    experiment = manifest.get("experiment", {})
+    args.groups = args.groups or experiment.get("phases", ["single", "multi", "transients"])
+    names = args.pretrained_models if args.pretrained_models is not None else experiment.get("pretrained_models", [])
     validate_bundle(root, manifest, args.groups)
     run_root = (args.run_root or REPO / "results" / manifest["name"] / "models").resolve()
     output = (args.output_root or run_root.parent / "bifurcations").resolve()
     jobs = [(phase, variant) for phase, variant in JOBS if phase in args.groups]
     information = checkpoint_info(run_root, jobs, manifest)
+    information += pretrained.information(names, args.pretrained_repo_root)
     settings = manifest["bifurcations"].copy()
     settings["threads"] = manifest["training"]["threads"]
     for key in ("num_parameters", "context_steps", "forecast_steps", "discard_steps", "burn_in_steps", "rollouts", "components"):
