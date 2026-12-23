@@ -10,7 +10,7 @@ import torch
 
 from bifurcations import REPO, load_models, plt
 from gpu_pool import check_devices
-from systems import file_hash, fingerprint, read_json, simulate, write_json
+from systems import file_hash, fingerprint, read_json, simulate, write_json, normalize_observations
 import pretrained
 
 sys.path.insert(0, str(REPO / "src"))
@@ -42,11 +42,8 @@ def forecast_case(system, forecaster, phi_dim, args, device, seed, *, original=F
     physical, initial_state = simulate(
         system["definition"], args.parameter, args.context_steps + args.forecast_steps,
         system["dt"], np.random.default_rng(seed), burn_in=args.burn_in_steps, reject_clipped=True)
-    # Fit only the observed context, and apply the SAME transform to future truth.
-    observed = physical[:args.context_steps].astype(np.float64)
-    mean, std = observed.mean(axis=0), observed.std(axis=0)
-    std = np.where(std < 1e-6, 1., std)
-    trajectory = ((physical - mean) / std).astype(np.float32)
+    # Saved training coordinates, or context-only statistics; one transform for truth and model.
+    trajectory, mean, std = normalize_observations(physical, system, context_steps=args.context_steps)
     context = torch.tensor(trajectory[:args.context_steps, None], device=device)
     kwargs = {}
     if phi_dim:
@@ -101,6 +98,7 @@ def main(argv=None):
     parser.add_argument("--system", action="append", nargs="+", required=True, metavar="ID_OR_VALUE",
                         help="Repeat for each system, e.g. --system dadras 5.2 6.185714 --system halvorsen 1.4 1.8")
     parser.add_argument("--output-root", type=Path, help="Default: results/<bundle-name>/trajectories/<model-name>")
+    parser.add_argument("--no-individual-plots", action="store_true", help="Save arrays and metrics for grouped figures only")
     parser.add_argument("--context-steps", type=int, default=2000)
     parser.add_argument("--forecast-steps", type=int, default=10000)
     parser.add_argument("--mse-steps", type=int, default=500)
@@ -151,7 +149,7 @@ def main(argv=None):
     summary = {"model": model_reference, "checkpoint_sha256": file_hash(checkpoint),
                "bundle_identity": manifest["identity"], "settings": {"context_steps": args.context_steps,
                "forecast_steps": args.forecast_steps, "mse_steps": args.mse_steps,
-               "burn_in_steps": args.burn_in_steps, "normalization": "context_only",
+               "burn_in_steps": args.burn_in_steps, "normalization": "manifest_training_or_context",
                "device": str(device)}, "results": []}
     seed = manifest["seed"] if args.seed is None else args.seed
     if args.pretrained_model:
@@ -171,12 +169,15 @@ def main(argv=None):
         prefix = output / identifier / str(parameter).replace(".", "p")
         prefix.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(str(prefix) + ".npz", **arrays)
-        plot_comparison(str(prefix) + ".png", arrays, row, label, args.mse_steps)
-        row["figure"] = str(prefix) + ".png"
+        row["arrays"] = str(prefix) + ".npz"
+        row["normalization"] = "fixed_training" if system.get("state_normalization") else "context_only"
+        if not args.no_individual_plots:
+            plot_comparison(str(prefix) + ".png", arrays, row, label, args.mse_steps)
+            row["figure"] = str(prefix) + ".png"
         summary["results"].append(row)
         write_json(output / "metrics.json", summary)
         print(f"{identifier} {parameter:g}: DH={row['dh']}, D_STSP={row['dstsp']}, "
-              f"MSE_{args.mse_steps}={row[f'mse_{args.mse_steps}']}; {row['figure']}", flush=True)
+              f"MSE_{args.mse_steps}={row[f'mse_{args.mse_steps}']}; {row.get('figure', row['arrays'])}", flush=True)
 
 
 if __name__ == "__main__":

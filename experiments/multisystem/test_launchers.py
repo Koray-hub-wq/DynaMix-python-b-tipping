@@ -74,6 +74,24 @@ class LauncherTest(unittest.TestCase):
             self.assertIn("--pretrained-model dynamix-3d-alrnn-v1.0", result.stdout)
             self.assertIn("--pretrained-model dynamix-6d-alrnn-v1.0", result.stdout)
             self.assertFalse((root / "runs").exists())
+            manifest["experiment"].update(phases=["single"], variants={"single": ["vanilla", "cphi"]}, bifurcation_groups=[])
+            manifest["experiment"]["trajectories"]["individual_plots"] = False
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            result = subprocess.run([bash, "experiments/multisystem/run_all.sh", "--dry-run"],
+                                    cwd=REPO, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            self.assertEqual(result.stdout.count("dynamix.training.training_setup"), 2)
+            self.assertIn("single_cphi", result.stdout)
+            result = subprocess.run([bash, "experiments/multisystem/trajectories.sh", "--dry-run"],
+                                    cwd=REPO, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            self.assertEqual(len(result.stdout.splitlines()), 4)
+            self.assertEqual(result.stdout.count("--no-individual-plots"), 4)
+            result = subprocess.run([sys.executable, "experiments/multisystem/bifurcations.py", "--data-root", str(root)],
+                                    cwd=REPO, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            self.assertIn("disabled", result.stdout)
+            self.assertFalse((root / "runs").exists())
 
 
 if __name__ == "__main__":

@@ -15,8 +15,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from systems import file_hash, fingerprint, read_json, rhs_identity, simulate, write_json
-from run import JOBS, REPO, validate_bundle
+from systems import file_hash, fingerprint, read_json, rhs_identity, simulate, write_json, normalize_observations
+from run import REPO, validate_bundle, selected_jobs
 from gpu_pool import check_devices, resolve_gpu_ids
 from parallel_bifurcations import compute_parallel, save_points
 import pretrained
@@ -24,6 +24,7 @@ import pretrained
 sys.path.insert(0, str(REPO))
 
 LABELS = {"single_vanilla": "Vanilla, one parameter per system",
+          "single_cphi": "Cphi, one parameter per system",
           "multi_vanilla": "Vanilla, all training parameters", "multi_cphi": "Cphi, all training parameters",
           "transients_vanilla": "Vanilla, attractors + transients", "transients_cphi": "Cphi, attractors + transients",
           "pretrained_3d": "Pretrained DynaMix 3D", "pretrained_6d": "Pretrained DynaMix 6D"}
@@ -31,6 +32,10 @@ LABELS = {"single_vanilla": "Vanilla, one parameter per system",
 
 def peaks(values):
     values = np.asarray(values)
+    # Lorenz includes stable equilibria: a stationary branch has no strict
+    # local maximum, but must still appear in the bifurcation diagram.
+    if len(values) >= 3 and np.ptp(values) <= 1e-6*max(1., abs(float(np.median(values)))):
+        return np.array([np.median(values)])
     return values[1:-1][(values[1:-1] > values[:-2]) & (values[1:-1] >= values[2:])]
 
 
@@ -113,9 +118,8 @@ def compute_points(system, loaded, settings, seed, device, system_index, paramet
             rng = np.random.default_rng(np.random.SeedSequence([seed, system_index, index, rollout]))
             trajectory, _ = simulate(system["definition"], float(parameter), context_steps+forecast_steps,
                                      settings["dt"], rng, burn_in=settings["burn_in_steps"])
-            # Same per-trajectory standardization as the existing bifurcation generator.
-            mean, std = trajectory.mean(axis=0), trajectory.std(axis=0)
-            trajectory = (trajectory-mean)/np.where(std < 1e-6, 1., std)
+            # Original ALRNN training coordinates, or the legacy per-trajectory transform.
+            trajectory, _, _ = normalize_observations(trajectory, system)
             truth = trajectory[context_steps+settings["discard_steps"]:]
             for component in components:
                 values = peaks(truth[:, component])
@@ -161,17 +165,22 @@ def draw_axis(ax, points, system, component, title, markers=None, invalid=0):
     ax.set_xlim(system["parameter_min"], system["parameter_max"])
     ax.set_xlabel(f"{system['definition']['family']}: {system['definition']['parameter']}")
     component_name = "xyz"[component] if component < 3 else str(component)
-    ax.set_ylabel(f"local maxima, {component_name} (standardized)")
+    ax.set_ylabel(f"maxima / equilibrium, {component_name} (standardized)")
     ax.grid(alpha=.12)
 
 
 def write_figures(output, manifest, selected_systems, points, diagnostics, groups, components):
+    experiment = manifest.get("experiment", {})
+    if experiment.get("bifurcations_per_system") and len(selected_systems) > 1:
+        return [path for system in selected_systems for path in write_figures(
+            output / "systems" / system["id"], manifest, [system], points, diagnostics, groups, components)]
     all_written = []
     for component in components:
         baselines = [name for name in ("pretrained_3d", "pretrained_6d")
                      if f"{name}_{component}" in points[selected_systems[0]["id"]]]
         for group in groups:
-            variants = [f"{phase}_{variant}" for phase, variant in JOBS if phase == group]
+            variants = [f"{phase}_{variant}" for phase, variant in
+                        selected_jobs([group], ["vanilla", "cphi"], manifest)]
             row_names = ["truth", *variants, *baselines]
             fig, axes = plt.subplots(len(row_names), len(selected_systems),
                                      figsize=(8*len(selected_systems), 3.2*len(row_names)),
@@ -190,6 +199,8 @@ def write_figures(output, manifest, selected_systems, points, diagnostics, group
             fig.savefig(target, dpi=160)
             plt.close(fig)
             all_written.append(str(target))
+            if experiment.get("comparison_plots_only"):
+                continue
             # Separate comparisons for each system, plus each model's own diagram.
             for system in selected_systems:
                 directory = output / "systems" / system["id"]
@@ -234,12 +245,15 @@ def main():
     root = args.data_root.resolve()
     manifest = read_json(root / "manifest.json")
     experiment = manifest.get("experiment", {})
-    args.groups = args.groups or experiment.get("phases", ["single", "multi", "transients"])
+    args.groups = args.groups or experiment.get("bifurcation_groups", experiment.get("phases", ["single", "multi", "transients"]))
+    if not args.groups:
+        print("Bifurcation sweeps disabled for this experiment", flush=True)
+        return
     names = args.pretrained_models if args.pretrained_models is not None else experiment.get("pretrained_models", [])
     validate_bundle(root, manifest, args.groups)
     run_root = (args.run_root or REPO / "results" / manifest["name"] / "models").resolve()
     output = (args.output_root or run_root.parent / "bifurcations").resolve()
-    jobs = [(phase, variant) for phase, variant in JOBS if phase in args.groups]
+    jobs = selected_jobs(args.groups, ["vanilla", "cphi"], manifest)
     information = checkpoint_info(run_root, jobs, manifest)
     information += pretrained.information(names, args.pretrained_repo_root)
     settings = manifest["bifurcations"].copy()

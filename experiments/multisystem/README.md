@@ -361,7 +361,129 @@ und Ground Truth werden vorher auf exakte Uebereinstimmung geprueft.
 Laengen und Metriken bleiben 2000 Kontextpunkte, 10000 Vorhersageschritte,
 DH/D_STSP ueber den ganzen Forecast und MSE ueber dessen erste 500 Schritte.
 
-## Weitere Systeme
+## Vier Systeme mit den Originaltrajektorien der ALRNN-Versuche
+
+Die lokale Konfiguration `generate_trainingdata/multisystem/four_systems.json`
+und `prepare_four_systems.py` erzeugen zwei neue, voneinander unabhaengige Bundles:
+
+| Bundle | Neue Trainings | Analyse |
+| --- | --- | --- |
+| `four_systems_15e_50m_5p_multi` | `multi_vanilla`, `multi_cphi` | vier Bifurkationsvergleiche und 20 gemeinsame 3D-Bilder |
+| `four_systems_15e_50m_5p_single` | `single_vanilla`, `single_cphi` | genau vier gemeinsame 3D-Bilder, keine Bifurkationssweeps |
+
+Jedes Bild vergleicht Ground Truth, Vanilla, Cphi sowie die Original-Pretrained-
+Modelle 3D und 6D. Einzelbilder pro Modell werden fuer diese Rezepte nicht erzeugt;
+Arrays, Metriken und Prozesslogs bleiben pro Modell erhalten. Pretrained-Lader,
+GPU-Pool und Metriken verwenden denselben Weg wie das Dadras-Holdout-Experiment.
+Beide neuen Modelle je Bedingung werden von Grund auf trainiert; der alte
+Dadras/Halvorsen-Checkpoint wird nicht veraendert.
+
+Die Quelldaten wurden ueber `ALRNN-DSR-extended/alrnn_python/` und dessen
+`run_{dadras,rossler,lorenz_rho}_combined_balanced_cphi.sh` sowie
+`run_mixed_combined_balanced.sh` gefunden. Lokal werden die vorhandenen Ordner
+unter `generate_trainingdata/mixed_parameter_trajectories/datasets/` gelesen:
+
+| System | ALRNN-Quelle / bestehende DynaMix-Quelle | Einzelparameter |
+| --- | --- | --- |
+| Dadras | `combined_dadras/dadras_e_5p2_to_6p2` | e=6.2 |
+| Halvorsen | bisherige neun Attraktorparameter, a in [1.4, 2.1] | a=1.4 |
+| Roessler | `combined_rossler/rossler_a_0p05_to_0p35` | a=0.2 |
+| Lorenz | `combined_lorenz_rho/lorenz_rho_1_to_30` | rho=30 |
+
+Dadras/Roessler enthalten je 18 lange Attraktortrajektorien (100000 Punkte,
+2000 Burn-in), 400 kurze Trajektorien (1500 Punkte, ohne Burn-in), sowie je
+200 Sinus-, steigende und fallende Verlaeufe (5000 Punkte, 2000 Burn-in).
+Die konstanten Parameter sind Dadras 5.2/5.7/6.2 und Roessler .05/.2/.35.
+Lorenz enthaelt 28 lange, 500 kurze und 300/200/200 dynamische Trajektorien;
+die konstanten Parameter sind zwoelf gleichmaessige Werte von 1 bis 30.
+Verwendet werden die gespeicherten Beobachtungen einschliesslich ihres Rauschens,
+keine Neusimulationen. Die ersten 85 % jeder ALRNN-Trajektorie sind Training.
+Alle Fenster und ihre Kontexte bleiben innerhalb dieser Trainingspraefixe.
+
+Das Mehrparameter-Bundle enthaelt **2048 Fenster je System, insgesamt 8192**.
+Jede Originaltrajektorie der drei ALRNN-Quellen kommt mindestens einmal vor;
+weitere Fenster werden nach Trainingslaenge gewichtet, konstante Parameter
+balanciert und die Zeiten in bis zu zehn Abschnitte geschichtet. Das ist eine
+endliche, gespeicherte Fensterbank aus den Originaldaten, keine Wiederholung
+der zufaelligen Mini-Batches des frueheren ALRNN-Trainings. Die 1152 bisherigen
+Halvorsen-Fenster werden nach Parameter balanciert wiederholt. Jeder Quellindex,
+Fensterstart, Kontextspender und die Quellenpruefsummen werden gespeichert.
+
+Fenster behalten 500 Kontextpunkte, 200 Datenpunkte mit 199 naechsten Targets
+und die bisherige 50-Punkte-Ueberlappung. Das erste Fenster jeder konstanten
+Originaltrajektorie beginnt bei Punkt 0. Sein Kontext kommt aus einer anderen langen
+Attraktortrajektorie am exakt gleichen Anfangsparameter, ausschliesslich aus
+deren Trainingspraefix. So verschwinden fruehe Transienten nicht durch die
+Kontextlaenge. Die ersten Fenster dynamischer Trajektorien werden gemeinsam
+ueber ihre Trainingszeit geschichtet. Damit bleiben auch bei einem Fenster
+pro Trajektorie spaetere Driftphasen vertreten; je ein fruehes Fenster pro Modus
+bleibt erhalten. Spaetere Fenster verwenden zusammenhaengenden Kontext derselben
+Trajektorie. Die kompletten zeitabhaengigen phi-Arrays werden erhalten; Cphi
+erhaelt den zum jeweiligen Zustandsuebergang gehoerenden Parameter, keinen
+konstanten Ersatzwert. Kontext-phi bleibt wie bisher als Modelleingang deaktiviert.
+
+Das Einzelparameter-Bundle verwendet ausschliesslich die langen konstanten
+Attraktortrajektorien der ausgewaehlten Werte, fuer Halvorsen die vorhandenen
+Attraktorfenster. Es enthaelt **128 Fenster je System, insgesamt 512**; die
+128 Halvorsen-Fenster am Einzelparameter werden jeweils genau einmal gespeichert.
+ALRNN-Zustandsnormierungen werden hier ausschliesslich aus den ausgewaehlten
+Attraktor-Trainingspraefixen neu bestimmt. Beim Mehrparameter-Versuch bleibt
+die originale feste ALRNN-Trainingsnormierung erhalten. Auswertung und alle
+Vergleichsmodelle verwenden jeweils dieselben Koordinaten; Halvorsen behaelt
+seine bisherige Normierung. Das zusaetzliche DynaMix-Trainingsrauschen bleibt
+wie zuvor .02, die Quellbeobachtungen werden dabei nicht ueberschrieben.
+Die Optimierung bleibt auf 500 Epochen mit 20 Batches zu acht Fenstern begrenzt,
+also 10000 Schritte je Modell. Eine groessere Fensterbank verlaengert daher
+nicht proportional das Training, braucht aber mehr Ladezeit und CPU-/GPU-Speicher.
+
+Die Mehrparameter-Auswertung bleibt innerhalb der Trainingsbereiche:
+Dadras [5.2, 6.2], Halvorsen [1.4, 2.1], Roessler [.05, .35], Lorenz [1, 30].
+Blaue Linien markieren die konstanten Trainingsparameter; die dynamischen
+Trajektorien decken zusaetzlich den kontinuierlichen Bereich ab.
+Fixpunktzweige (besonders bei Lorenz unterhalb des chaotischen Bereichs) werden
+als stationaere Punkte mitgezeichnet, auch wenn dort keine strikten lokalen
+Maxima existieren. Numerisch stationaer bedeutet eine gesamte Spannweite von
+hoechstens `1e-6 * max(1, abs(Median))` im ausgewerteten Abschnitt.
+Die fuenf
+3D-Parameter je System stehen in der lokalen Config. Sie unterscheiden sich
+von den konstanten Stuetzstellen; wegen der Drifts sind sie keine Garantie
+fuer vollstaendig ungesehene Parameter. Jeder Test verwendet 2000 echte
+Kontextpunkte und 10000 freie Vorhersageschritte, DH/D_STSP ueber alle 10000
+und MSE ueber die ersten 500 Schritte. Das bleibt eine Rekonstruktion aus
+echtem Kontext am jeweiligen Parameter, keine Vorhersage eines unbekannten
+Bifurkationsregimes ohne solchen Kontext.
+
+Beide fertigen lokalen Ordner vollstaendig hierhin kopieren:
+
+```text
+~/training_data/multisystem/four_systems_15e_50m_5p_multi/
+~/training_data/multisystem/four_systems_15e_50m_5p_single/
+```
+
+Danach aus diesem Repository auf dem Server:
+
+```bash
+GPUS="0,1,2,3,4" bash experiments/multisystem/run_four_systems.sh all --dry-run
+GPUS="0,1,2,3,4" bash experiments/multisystem/run_four_systems.sh multi
+GPUS="0,1,2,3,4" bash experiments/multisystem/run_four_systems.sh single
+# Oder beide vollstaendigen Versuche nacheinander:
+GPUS="0,1,2,3,4" bash experiments/multisystem/run_four_systems.sh all
+```
+
+Je Versuch laufen die zwei Trainings gleichzeitig auf den ersten beiden GPUs;
+die Mehrparameter-Bifurkationen verteilen ihre Parameterpunkte auf den gesamten
+GPU-Pool. Je vier Trajektorienmodelle laufen anschliessend parallel, sofern
+mindestens vier GPUs angegeben sind. `all` fuehrt erst den ganzen Mehrparameter-
+Versuch, anschliessend den Einzelparameter-Versuch aus. Daten werden vorher
+geprueft und bereits identisch abgeschlossene Trainings uebersprungen.
+`FOUR_SYSTEM_DATA_ROOT` ersetzt den gemeinsamen Elternordner beider Bundles.
+
+Die Ergebnisse landen getrennt unter `results/four_systems_15e_50m_5p_{multi,single}`.
+Gemeinsame Trajektorienbilder liegen in `trajectories/comparisons/<multi|single>/<DS>/`,
+die vier Bifurkationsbilder im Mehrparameter-Ordner unter
+`bifurcations/systems/<DS>/comparison_multi_component_2.png`.
+
+## Weitere Systeme und eigene Quellen
 
 Die Anzahl und Definition der Systeme kommen ausschliesslich aus dem lokalen
 Rezept und dem resultierenden Manifest. Die drei Uebersichten bekommen

@@ -1,5 +1,6 @@
 """Exercise the historical original-repository loader with offline 3D/6D test weights."""
 import importlib
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -113,6 +114,42 @@ class PretrainedTest(unittest.TestCase):
                 pretrained.NAMES, {"parameters": {"dadras": [6.39]}, "context_steps": 16, "forecast_steps": 32, "mse_steps": 8})
             self.assertEqual(len(comparisons), 1)
             self.assertGreater(Path(comparisons[0]).stat().st_size, 1000)
+            # The new single-parameter protocol saves ONLY four grouped images,
+            # with both native variants and both historical pretrained models.
+            single_output = root / "single_analysis"
+            native_single = []
+            for item in local:
+                directory = root / "models" / item["label"].replace("multi_", "single_")
+                shutil.copytree(item["checkpoint"].parent.parent, directory)
+                native_single.append(item | {"label": directory.name,
+                    "checkpoint": directory / "checkpoints" / "final_model.safetensors"})
+            systems = [system | {"id": f"system{i}", "state_normalization": {"mean": [1., 2., 3.], "std": [2., 3., 4.]}}
+                       for i in range(4)]
+            manifest["systems"] = systems
+            manifest["experiment"] = {"variants": {"single": ["vanilla", "cphi"]},
+                                       "bifurcations_per_system": True, "comparison_plots_only": True}
+            write_json(root / "manifest.json", manifest)
+            for item in [*info, *native_single]:
+                selection = (["--pretrained-model", item["model_name"], "--pretrained-repo-root", str(original)]
+                             if item.get("kind") == "pretrained" else ["--model-dir", str(item["checkpoint"].parent.parent)])
+                cases = [word for s in systems for word in ("--system", s["id"], "6.39")]
+                with patch("huggingface_hub.hf_hub_download", side_effect=lambda **kw: assets[kw["filename"]]):
+                    trajectories.main(["--data-root", str(root), *selection, *cases,
+                        "--output-root", str(single_output / item["label"]), "--no-individual-plots",
+                        "--device", "cpu", "--context-steps", "16", "--forecast-steps", "32", "--mse-steps", "8"])
+                self.assertEqual(len(list((single_output / item["label"]).rglob("*.png"))), 0)
+                with np.load(single_output / item["label"] / "system0" / "6p39.npz") as saved:
+                    np.testing.assert_array_equal(saved["normalization_mean"], [1., 2., 3.])
+                    np.testing.assert_array_equal(saved["normalization_std"], [2., 3., 4.])
+            images = write_comparisons(single_output, ["single"], pretrained.NAMES,
+                {"parameters": {s["id"]: [6.39] for s in systems}, "context_steps": 16,
+                 "forecast_steps": 32, "mse_steps": 8, "variants": {"single": ["vanilla", "cphi"]}})
+            self.assertEqual(len(images), 4)
+            self.assertEqual(len(list(single_output.rglob("*.png"))), 4)
+            manifest["datasets"]["multi"]["training_parameters"] = {s["id"]: [4.9, 6.] for s in systems}
+            images = write_figures(root / "four_system_bifurcations", manifest, systems,
+                {s["id"]: points for s in systems}, {s["id"]: rows for s in systems}, ["multi"], [2])
+            self.assertEqual(len(images), 4)
             bad = info[0] | {"config_sha256": "modified"}
             with self.assertRaises(ValueError):
                 pretrained.load_original(bad, torch.device("cpu"))

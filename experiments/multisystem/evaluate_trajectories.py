@@ -8,7 +8,7 @@ import shlex
 import sys
 
 from gpu_pool import check_devices, resolve_gpu_ids, run_jobs
-from run import JOBS, REPO
+from run import REPO, selected_jobs
 from systems import read_json, write_json
 import pretrained
 
@@ -20,14 +20,16 @@ def write_comparisons(output, phases, names, settings):
     from bifurcations import LABELS
     figures = []
     for phase in phases:
-        labels = [*[f"{p}_{v}" for p, v in JOBS if p == phase], *[pretrained.LABELS[name] for name in names]]
+        variants = settings.get("variants", {})
+        jobs = selected_jobs([phase], ["vanilla", "cphi"], {"experiment": {"variants": variants}})
+        labels = [*[f"{p}_{v}" for p, v in jobs], *[pretrained.LABELS[name] for name in names]]
         records = {label: read_json(output / label / "metrics.json")["results"] for label in labels}
         for system, parameters in settings["parameters"].items():
             for parameter in parameters:
                 trajectories, captions, truth, context = [], [], None, None
                 for label in labels:
                     row = next(r for r in records[label] if r["system"] == system and r["parameter"] == parameter)
-                    with np.load(Path(row["figure"]).with_suffix(".npz"), allow_pickle=False) as arrays:
+                    with np.load(row.get("arrays") or Path(row["figure"]).with_suffix(".npz"), allow_pickle=False) as arrays:
                         if truth is not None and (not np.array_equal(truth, arrays["truth"])
                                                   or not np.array_equal(context, arrays["context"])):
                             raise ValueError("Cannot compare trajectories with different truth/context")
@@ -81,7 +83,7 @@ def main():
     gpu_ids = resolve_gpu_ids(args.gpu_ids, args.gpu_id)
     root = args.run_root or REPO / "results" / manifest["name"] / "models"
     output = args.output_root or REPO / "results" / manifest["name"] / "trajectories"
-    local_jobs = [(phase, variant) for phase, variant in JOBS if phase in experiment["phases"]]
+    local_jobs = selected_jobs(experiment["phases"], ["vanilla", "cphi"], manifest)
     selections = [(f"{phase}_{variant}", ["--model-dir", str(root / f"{phase}_{variant}")])
                   for phase, variant in local_jobs]
     names = experiment.get("pretrained_models", [])
@@ -109,6 +111,8 @@ def main():
                    "--gpu-id", str(gpu_ids[index % len(gpu_ids)])]
         for key in ("context_steps", "forecast_steps", "mse_steps"):
             command.extend(["--" + key.replace("_", "-"), str(settings[key])])
+        if not settings.get("individual_plots", True):
+            command.append("--no-individual-plots")
         for identifier, values in settings["parameters"].items():
             command.extend(["--system", identifier, *map(str, values)])
         if args.dry_run:
@@ -118,7 +122,8 @@ def main():
                          "cwd": REPO, "env": env, "log": output / label / "evaluation.log"})
     if not args.dry_run:
         run_jobs(jobs)
-        figures = write_comparisons(output.resolve(), experiment["phases"], names, settings)
+        figures = write_comparisons(output.resolve(), experiment["phases"], names,
+                                    settings | {"variants": experiment.get("variants", {})})
         print(f"Created {len(figures)} grouped trajectory comparisons under {output / 'comparisons'}", flush=True)
 
 

@@ -121,6 +121,21 @@ def write_json(path, value):
     temporary.replace(path)
 
 
+def normalize_observations(values, system, *, context_steps=None):
+    """Use saved training coordinates when available; preserve legacy scaling otherwise."""
+    fixed = system.get("state_normalization")
+    if fixed:
+        mean = np.asarray(fixed["mean"], dtype=np.float64)
+        std = np.asarray(fixed["std"], dtype=np.float64)
+        if mean.shape != (values.shape[-1],) or std.shape != mean.shape or not np.isfinite(mean).all() or not np.isfinite(std).all() or np.any(std <= 0):
+            raise ValueError("Invalid fixed training normalization")
+    else:
+        observed = values if context_steps is None else values[:context_steps]
+        mean, std = observed.astype(np.float64).mean(0), observed.astype(np.float64).std(0)
+        std = np.where(std < 1e-6, 1., std)
+    return ((values-mean)/std).astype(np.float32), mean, std
+
+
 def simulate(definition, raw_parameter, steps, dt, rng, *, burn_in=0,
              initial_std_multiplier=1., initial_state=None, rtol=1e-6, atol=1e-8,
              reject_clipped=False):

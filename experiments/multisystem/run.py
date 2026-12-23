@@ -11,12 +11,15 @@ from systems import file_hash, fingerprint, read_json, write_json
 from gpu_pool import check_devices, resolve_gpu_ids, run_jobs
 
 REPO = Path(__file__).resolve().parents[2]
-JOBS = (("single", "vanilla"), ("multi", "vanilla"), ("multi", "cphi"),
+JOBS = (("single", "vanilla"), ("single", "cphi"), ("multi", "vanilla"), ("multi", "cphi"),
         ("transients", "vanilla"), ("transients", "cphi"))
 
 
-def selected_jobs(phases, models):
-    return [(phase, model) for phase, model in JOBS if phase in phases and model in models]
+def selected_jobs(phases, models, manifest=None):
+    # Older recipes deliberately have only a vanilla single-parameter baseline.
+    variants = (manifest or {}).get("experiment", {}).get("variants", {})
+    return [(phase, model) for phase, model in JOBS if phase in phases and model in models
+            and model in variants.get(phase, ["vanilla"] if phase == "single" else ["vanilla", "cphi"])]
 
 
 def validate_bundle(root, manifest, phases):
@@ -74,9 +77,9 @@ def main():
     manifest = read_json(root / "manifest.json")
     args.phases = args.phases or manifest.get("experiment", {}).get("phases", ["single", "multi", "transients"])
     runs = (args.run_root or REPO / "results" / manifest["name"] / "models").resolve()
-    jobs = selected_jobs(args.phases, args.models)
+    jobs = selected_jobs(args.phases, args.models, manifest)
     if not jobs:
-        raise ValueError("No requested job exists (single has only vanilla)")
+        raise ValueError("No requested job is enabled in this experiment")
     validate_bundle(root, manifest, [phase for phase, _ in jobs])
     overrides = {name: getattr(args, name) for name in ("epochs", "batches_per_epoch", "ssi")
                  if getattr(args, name) is not None}
