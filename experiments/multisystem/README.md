@@ -466,16 +466,25 @@ Danach aus diesem Repository auf dem Server:
 GPUS="0,1,2,3,4" bash experiments/multisystem/run_four_systems.sh all --dry-run
 GPUS="0,1,2,3,4" bash experiments/multisystem/run_four_systems.sh multi
 GPUS="0,1,2,3,4" bash experiments/multisystem/run_four_systems.sh single
-# Oder beide vollstaendigen Versuche nacheinander:
+# Oder alle vier Trainings gemeinsam, danach die Auswertungen:
 GPUS="0,1,2,3,4" bash experiments/multisystem/run_four_systems.sh all
 ```
 
-Je Versuch laufen die zwei Trainings gleichzeitig auf den ersten beiden GPUs;
-die Mehrparameter-Bifurkationen verteilen ihre Parameterpunkte auf den gesamten
-GPU-Pool. Je vier Trajektorienmodelle laufen anschliessend parallel, sofern
-mindestens vier GPUs angegeben sind. `all` fuehrt erst den ganzen Mehrparameter-
-Versuch, anschliessend den Einzelparameter-Versuch aus. Daten werden vorher
-geprueft und bereits identisch abgeschlossene Trainings uebersprungen.
+Mit `all` laufen alle vier Trainings in einem gemeinsamen GPU-Pool:
+GPU 0 `multi_vanilla`, GPU 1 `multi_cphi`, GPU 2 `single_vanilla` und
+GPU 3 `single_cphi` bei der oben angegebenen GPU-Liste. Bei weniger GPUs
+warten weitere Trainings in der Warteschlange ihrer jeweiligen GPU; es laeuft
+hoechstens ein Training pro GPU. Die beiden Bundles und bestehenden Laeufe
+werden vor dem Anlegen neuer Ausgaben geprueft.
+
+Erst wenn alle vier Trainings erfolgreich fertig sind, beginnen die Auswertungen.
+Die Mehrparameter-Bifurkationen verteilen ihre Parameterpunkte auf den gesamten
+GPU-Pool. Danach folgen die Mehrparameter- und Einzelparameter-Trajektorien,
+jeweils mit bis zu vier parallelen Modellprozessen. Die alleinigen Modi `multi`
+und `single` trainieren weiterhin je zwei Modelle und werten ihren Versuch aus.
+Identisch abgeschlossene Trainings werden anhand ihrer Pruefsummen uebersprungen;
+unvollstaendige Laeufe werden nicht automatisch neu gestartet. `all --train-only`
+beendet den gemeinsamen Lauf nach den Trainings, ohne Auswertungen zu starten.
 `FOUR_SYSTEM_DATA_ROOT` ersetzt den gemeinsamen Elternordner beider Bundles.
 
 Die Ergebnisse landen getrennt unter `results/four_systems_15e_50m_5p_{multi,single}`.

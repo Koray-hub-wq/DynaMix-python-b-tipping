@@ -1,4 +1,4 @@
-"""Train the five multi-system conditions from a locally prepared data bundle."""
+"""Train selected multi-system conditions from a locally prepared data bundle."""
 from __future__ import annotations
 
 import argparse
@@ -58,35 +58,18 @@ def training_command(data_root, manifest, phase, variant, run_dir, gpu, device, 
     return command
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-root", type=Path, required=True)
-    parser.add_argument("--run-root", type=Path)
-    parser.add_argument("--phases", nargs="+", choices=("single", "multi", "transients"))
-    parser.add_argument("--models", nargs="+", choices=("vanilla", "cphi"), default=["vanilla", "cphi"])
-    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
-    parser.add_argument("--gpu-id", type=int, default=0)
-    parser.add_argument("--gpu-ids", type=int, nargs="+", help="One independent training at a time per GPU")
-    parser.add_argument("--dry-run", action="store_true", help="Validate bundle and print commands without training")
-    parser.add_argument("--epochs", type=int)
-    parser.add_argument("--batches-per-epoch", type=int)
-    parser.add_argument("--ssi", type=int)
-    args = parser.parse_args()
-    gpu_ids = resolve_gpu_ids(args.gpu_ids, args.gpu_id)
-    root = args.data_root.resolve()
-    manifest = read_json(root / "manifest.json")
-    args.phases = args.phases or manifest.get("experiment", {}).get("phases", ["single", "multi", "transients"])
-    runs = (args.run_root or REPO / "results" / manifest["name"] / "models").resolve()
-    jobs = selected_jobs(args.phases, args.models, manifest)
+def plan_training_jobs(root, manifest, runs, phases, models, gpu_ids, device,
+                       overrides=None, *, gpu_offset=0, dry_run=False):
+    """Validate and plan without creating outputs; multiple bundles can share one pool."""
+    root, runs = Path(root).resolve(), Path(runs).resolve()
+    gpu_ids = resolve_gpu_ids(gpu_ids)
+    jobs = selected_jobs(phases, models, manifest)
     if not jobs:
         raise ValueError("No requested job is enabled in this experiment")
     validate_bundle(root, manifest, [phase for phase, _ in jobs])
-    overrides = {name: getattr(args, name) for name in ("epochs", "batches_per_epoch", "ssi")
-                 if getattr(args, name) is not None}
+    overrides = overrides or {}
     if any(value <= 0 for value in overrides.values()):
         raise ValueError("Training overrides must be positive")
-    if not args.dry_run:
-        check_devices(args.device, gpu_ids)
     env = os.environ.copy()
     env["PYTHONPATH"] = str(REPO / "src") + os.pathsep + env.get("PYTHONPATH", "")
     env["MPLBACKEND"] = "Agg"
@@ -99,13 +82,13 @@ def main():
     pending = []
     for index, (phase, variant) in enumerate(jobs):
         directory = runs / f"{phase}_{variant}"
-        gpu = gpu_ids[index % len(gpu_ids)]
-        command = training_command(root, manifest, phase, variant, directory, gpu, args.device, overrides)
+        gpu = gpu_ids[(gpu_offset+index) % len(gpu_ids)]
+        command = training_command(root, manifest, phase, variant, directory, gpu, device, overrides)
         spec = {"dataset": manifest["datasets"][phase]["file_hashes"],
                 "evaluation": manifest["evaluation_hashes"], "variant": variant,
                 "training": manifest["training"] | overrides, "seed": manifest["seed"], "code": code}
         identity = fingerprint(spec)
-        if args.dry_run:
+        if dry_run:
             print(shlex.join(command), flush=True)
             continue
         if directory.exists():
@@ -122,7 +105,11 @@ def main():
         pending.append({"label": f"{phase}_{variant}", "gpu": gpu, "command": command,
                         "cwd": REPO, "env": env, "log": directory / "training.log",
                         "directory": directory, "identity": identity, "spec": spec})
-    # Validate all existing runs before starting any expensive subprocess.
+    return pending
+
+
+def run_training_jobs(pending):
+    """Create validated runs, execute them in one pool and record completion."""
     for job in pending:
         job["directory"].mkdir(parents=True)
         write_json(job["directory"] / "run_spec.json",
@@ -136,6 +123,34 @@ def main():
         write_json(directory / "completed.json", {"identity": job["identity"], "checkpoint_sha256": file_hash(checkpoint),
                     "config_sha256": file_hash(directory / "config.json")})
     run_jobs(pending, on_complete=finalize)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--run-root", type=Path)
+    parser.add_argument("--phases", nargs="+", choices=("single", "multi", "transients"))
+    parser.add_argument("--models", nargs="+", choices=("vanilla", "cphi"), default=["vanilla", "cphi"])
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
+    parser.add_argument("--gpu-id", type=int, default=0)
+    parser.add_argument("--gpu-ids", nargs="+", type=int, help="One independent training at a time per GPU")
+    parser.add_argument("--dry-run", action="store_true", help="Validate bundle and print commands without training")
+    parser.add_argument("--epochs", type=int)
+    parser.add_argument("--batches-per-epoch", type=int)
+    parser.add_argument("--ssi", type=int)
+    args = parser.parse_args()
+    gpu_ids = resolve_gpu_ids(args.gpu_ids, args.gpu_id)
+    root = args.data_root.resolve()
+    manifest = read_json(root / "manifest.json")
+    phases = args.phases or manifest.get("experiment", {}).get("phases", ["single", "multi", "transients"])
+    runs = (args.run_root or REPO / "results" / manifest["name"] / "models").resolve()
+    overrides = {name: getattr(args, name) for name in ("epochs", "batches_per_epoch", "ssi")
+                 if getattr(args, name) is not None}
+    pending = plan_training_jobs(root, manifest, runs, phases, args.models, gpu_ids, args.device,
+                                 overrides, dry_run=args.dry_run)
+    if not args.dry_run:
+        check_devices(args.device, gpu_ids)
+        run_training_jobs(pending)
 
 
 if __name__ == "__main__":
